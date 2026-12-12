@@ -43,7 +43,7 @@ func (e *Engine) AddHistory(sym, interval string, epoch int, now int64, candles 
 
 // reset drops the candles after a gap.
 func (s *series) reset() {
-	s.closes, s.open, s.begun, s.warm, s.closedNow = nil, false, false, false, false
+	s.closed, s.open, s.begun, s.warm, s.closedNow = nil, false, false, false, false
 	s.inds = map[string]*indicator{}
 	s.epoch++
 }
@@ -53,7 +53,7 @@ func (s *series) merge(now int64, candles []Candle) {
 		offset := candles[n-1].Start % s.dur
 		if offset != s.offset {
 			// Ticks were bucketed on the wrong grid: drop those candles.
-			s.closes, s.open, s.begun = nil, false, false
+			s.closed, s.open, s.begun = nil, false, false
 			s.offset = offset
 		}
 	}
@@ -61,15 +61,16 @@ func (s *series) merge(now int64, candles []Candle) {
 	if s.begun {
 		cutoff = s.first
 	}
-	merged := make([]float64, 0, len(candles)+len(s.closes))
+	merged := make([]candle, 0, len(candles)+len(s.closed))
 	for _, c := range candles {
 		if c.Start < cutoff {
-			merged = append(merged, c.Close)
+			// The API's close counts as the candle's last minute.
+			merged = append(merged, candle{start: c.Start, at: c.Start + s.dur - minute, close: c.Close})
 		}
 	}
-	s.closes = append(merged, s.closes...)
-	if len(s.closes) > s.maxKeep {
-		s.closes = s.closes[len(s.closes)-s.maxKeep:]
+	s.closed = append(merged, s.closed...)
+	if len(s.closed) > s.maxKeep {
+		s.closed = s.closed[len(s.closed)-s.maxKeep:]
 	}
 	s.inds = map[string]*indicator{} // recreated from the full history on use
 	s.warm = true

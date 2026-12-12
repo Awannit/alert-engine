@@ -44,6 +44,7 @@ type Feed struct {
 	log     *slog.Logger
 	disp    *dispatcher
 	history History
+	kick    chan struct{} // new subscriptions: warm them up now
 
 	mu      sync.RWMutex
 	subs    map[string]time.Time // subscribed symbol -> idle since (zero: in use)
@@ -63,7 +64,7 @@ type Feed struct {
 func New(opt Options, rules *rule.Index, eng *engine.Engine, log *slog.Logger) *Feed {
 	return &Feed{opt: opt, rules: rules, eng: eng, log: log,
 		subs: map[string]time.Time{}, refused: map[string]bool{},
-		disp: newDispatcher(eng, opt.Workers), history: opt.History}
+		disp: newDispatcher(eng, opt.Workers), history: opt.History, kick: make(chan struct{}, 1)}
 }
 
 // Run connects and reconnects until ctx is cancelled.
@@ -180,15 +181,15 @@ func (f *Feed) price(ev ws.PriceEvent) {
 	if sym == "" || ev.Price <= 0 {
 		return
 	}
-	// The feed stamps prices to the second. A stamp ahead of our clock is
-	// clamped so an alert is never detected before it was triggered.
-	now := time.Now().UnixMicro()
+	// The feed's timestamp is the start of the market minute, not the moment
+	// of the event: it picks the candle, and our clock stamps the arrival.
+	at := time.Now().UnixMicro()
 	ts := ev.Timestamp * 1_000_000
-	if ts <= 0 || ts > now {
-		ts = now
+	if ts <= 0 {
+		ts = at
 	}
 	f.prices.Add(1)
-	f.disp.push(engine.Tick{Symbol: sym, Price: ev.Price, TS: ts})
+	f.disp.push(engine.Tick{Symbol: sym, Price: ev.Price, TS: ts, At: at})
 }
 
 // subscribedName maps a price event to the symbol rules use, which may carry
@@ -238,6 +239,10 @@ func (f *Feed) reconcile(client *ws.Client) {
 			f.log.Warn("subscribe", "err", f.redact(err)) // the SDK resends on reconnect
 		}
 		f.log.Info("subscribing", "symbols", len(add))
+		select {
+		case f.kick <- struct{}{}:
+		default:
+		}
 	}
 }
 

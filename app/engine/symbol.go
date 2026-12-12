@@ -69,6 +69,15 @@ func (st *symbolState) seriesFor(interval string) *series {
 	return nil
 }
 
+// gap records that ticks may be missing: no crossing across it, and the
+// candles are rebuilt from the API.
+func (st *symbolState) gap() {
+	st.prevValid = false
+	for _, s := range st.series {
+		s.reset()
+	}
+}
+
 func (st *symbolState) pair(ruleID int64) *pair {
 	p, ok := st.pairs[ruleID]
 	if !ok {
@@ -133,24 +142,25 @@ func (st *symbolState) load(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("open candles of %s: %w", st.sym, err)
 	}
 	for _, s := range st.series {
-		rows, err := db.QueryContext(ctx, `SELECT close FROM (SELECT start, close FROM eval_candles
+		rows, err := db.QueryContext(ctx, `SELECT start, close FROM (SELECT start, close FROM eval_candles
 			WHERE symbol = ? AND interval = ? ORDER BY start DESC LIMIT ?) ORDER BY start`, st.sym, s.interval, keepEval)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
-			var c float64
-			if err := rows.Scan(&c); err != nil {
+			var c candle
+			if err := rows.Scan(&c.start, &c.close); err != nil {
 				_ = rows.Close()
 				return err
 			}
-			s.closes = append(s.closes, c)
+			c.at = c.start
+			s.closed = append(s.closed, c)
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
 		}
 		if oc, ok := opens[s.interval]; ok {
-			s.open, s.openStart, s.openClose = true, oc.Start, oc.Close
+			s.open, s.openStart, s.openAt, s.openClose = true, oc.Start, st.lastTS, oc.Close
 		}
 	}
 	st.loaded = true

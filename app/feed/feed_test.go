@@ -66,10 +66,12 @@ func (s *fakeTwelveData) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *fakeTwelveData) price(sym string, p float64) {
+func (s *fakeTwelveData) price(sym string, p float64) { s.priceAt(sym, p, time.Now()) }
+
+func (s *fakeTwelveData) priceAt(sym string, p float64, stamp time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_ = s.conn.WriteJSON(map[string]any{"event": "price", "symbol": sym, "price": p, "timestamp": time.Now().Unix()})
+	_ = s.conn.WriteJSON(map[string]any{"event": "price", "symbol": sym, "price": p, "timestamp": stamp.Unix()})
 }
 
 func (s *fakeTwelveData) drop() {
@@ -117,7 +119,7 @@ func start(t *testing.T, stall time.Duration) *rig {
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	index := rule.NewIndex()
-	eng := engine.New(db, index, nil, log)
+	eng := engine.New(db, index, log)
 	f := New(Options{APIKey: "test-key", URL: "ws" + strings.TrimPrefix(hs.URL, "http"),
 		MaxSymbols: 500, Workers: 4, StallTimeout: stall}, index, eng, log)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -253,7 +255,7 @@ func TestRecoversFromRejectedKey(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	index := rule.NewIndex()
 	f := New(Options{APIKey: "test-key", URL: "ws" + strings.TrimPrefix(hs.URL, "http"),
-		MaxSymbols: 500, Workers: 1, StallTimeout: time.Minute}, index, engine.New(db, index, nil, log), log)
+		MaxSymbols: 500, Workers: 1, StallTimeout: time.Minute}, index, engine.New(db, index, log), log)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { f.Run(ctx); close(done) }()
@@ -264,4 +266,23 @@ func TestRecoversFromRejectedKey(t *testing.T) {
 		_ = db.Close()
 	})
 	eventually(t, "a connection after the rejection", func() bool { n, _ := server.state(); return n == 1 })
+}
+
+// The feed's timestamp names a market minute; the alert is stamped with the
+// time the price arrived.
+func TestLiveAlertUsesArrivalTime(t *testing.T) {
+	r := start(t, time.Minute)
+	r.rule(t, `{"left":{"price":{}},"op":"gt","right":{"value":100}}`, "BTC/USD")
+	eventually(t, "a subscription", func() bool { _, s := r.server.state(); return s["BTC/USD"] })
+	before := time.Now()
+	r.server.priceAt("BTC/USD", 101, before.Add(-time.Minute).Truncate(time.Minute))
+	var got []alert.Alert
+	eventually(t, "the alert", func() bool {
+		got, _ = r.alerts.Since(context.Background(), "u", 0)
+		return len(got) == 1
+	})
+	at, err := time.Parse(time.RFC3339Nano, got[0].TriggeredAt)
+	if err != nil || at.Before(before.Truncate(time.Millisecond)) || at.After(time.Now()) {
+		t.Fatalf("triggered_at %s, sent at %s (%v)", got[0].TriggeredAt, before.UTC(), err)
+	}
 }

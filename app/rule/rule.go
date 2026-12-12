@@ -108,15 +108,25 @@ func Parse(raw []byte) (*Rule, error) {
 	if err != nil {
 		return nil, err
 	}
+	if daily, stream := dataUsed(cond); daily && stream {
+		return nil, bad("condition", "mixes stream indicators (1min, 5min, 1h) with 1day indicators or fields, "+
+			"which is not supported: make one rule with the stream intervals and another with 1day and field operands")
+	}
 	r := &Rule{Name: strings.TrimSpace(name), Symbols: syms, Condition: compact(*b.Condition), Cond: cond}
 	r.Daily = isDaily(cond)
 	return r, nil
 }
 
-// isDaily: a rule with a 1day indicator or a field and no stream indicator
-// is evaluated on daily candles; everything else runs on ticks.
+// isDaily: a rule with a 1day indicator or a field is evaluated on daily
+// candles; everything else runs on ticks.
 func isDaily(c *Condition) bool {
-	daily, stream := false, false
+	daily, stream := dataUsed(c)
+	return daily && !stream
+}
+
+// dataUsed reports whether c reads daily data (1day indicators, fields) and
+// stream indicators. A price alone is neither.
+func dataUsed(c *Condition) (daily, stream bool) {
 	c.Walk(func(o *Operand) {
 		switch {
 		case o.Kind == KindField:
@@ -127,7 +137,7 @@ func isDaily(c *Condition) bool {
 			stream = true
 		}
 	})
-	return daily && !stream
+	return daily, stream
 }
 
 // Hydrate rebuilds the parsed condition of a rule loaded from the database.

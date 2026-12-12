@@ -41,7 +41,7 @@ func (f *fixture) open() {
 	if _, err := f.rules.Load(context.Background()); err != nil {
 		f.t.Fatal(err)
 	}
-	f.eng = New(db, f.index, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	f.eng = New(db, f.index, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
 func (f *fixture) restart() {

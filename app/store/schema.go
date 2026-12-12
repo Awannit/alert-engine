@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS alerts (
 	triggered_at INTEGER NOT NULL,
 	detected_at  INTEGER NOT NULL,
 	values_json  TEXT    NOT NULL,
+	source_at    INTEGER,
+	received_at  INTEGER,
 	UNIQUE (rule_id, symbol, fire_no)
 );
 CREATE INDEX IF NOT EXISTS alerts_user_time ON alerts(user_id, detected_at, alert_id);
@@ -58,9 +60,29 @@ CREATE TABLE IF NOT EXISTS eval_candles (
 ) WITHOUT ROWID;
 `
 
+// added lists columns that databases created by earlier versions lack.
+var added = []struct{ table, column, kind string }{
+	{"alerts", "source_at", "INTEGER"},
+	{"alerts", "received_at", "INTEGER"},
+}
+
 func migrate(db *sql.DB) error {
-	_, err := db.Exec(schema)
-	return err
+	if _, err := db.Exec(schema); err != nil {
+		return err
+	}
+	for _, c := range added {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			continue
+		}
+		if _, err := db.Exec("ALTER TABLE " + c.table + " ADD COLUMN " + c.column + " " + c.kind); err != nil {
+			return fmt.Errorf("add %s.%s: %w", c.table, c.column, err)
+		}
+	}
+	return nil
 }
 
 // writeStmts are prepared once on the writer connection and bound to each
@@ -84,8 +106,8 @@ func prepare(db *sql.DB) (writeStmts, error) {
 	}
 	// An alert is saved only while its rule is active, so a delete and a
 	// tick are settled by commit order.
-	w.insAlert = p(`INSERT INTO alerts(user_id, rule_id, symbol, fire_no, triggered_at, detected_at, values_json)
-		SELECT user_id, rule_id, ?, ?, ?, ?, ? FROM rules WHERE rule_id = ? AND deleted_at IS NULL
+	w.insAlert = p(`INSERT INTO alerts(user_id, rule_id, symbol, fire_no, triggered_at, detected_at, values_json, source_at, received_at)
+		SELECT user_id, rule_id, ?, ?, ?, ?, ?, ?, ? FROM rules WHERE rule_id = ? AND deleted_at IS NULL
 		ON CONFLICT DO NOTHING`)
 	w.upPair = p(`INSERT INTO pair_state(rule_id, symbol, state, fire_count) VALUES(?, ?, ?, ?)
 		ON CONFLICT(rule_id, symbol) DO UPDATE SET state = excluded.state, fire_count = excluded.fire_count`)
@@ -103,10 +125,17 @@ func (w writeStmts) in(tx *sql.Tx) writeStmts {
 	}
 }
 
+// Times are an alert's moments, in microseconds. detected_at is Tx.Now.
+type Times struct {
+	Triggered int64 // what the API reports as triggered_at
+	Source    int64 // the tick's own timestamp
+	Received  int64 // when the tick reached the engine
+}
+
 // InsertAlert saves one alert if its rule is still active. It reports whether
 // a row was written.
-func (t *Tx) InsertAlert(ruleID int64, symbol string, fireNo int, triggeredAt int64, values string) (bool, error) {
-	res, err := t.stmts.insAlert.Exec(symbol, fireNo, triggeredAt, t.Now, values, ruleID)
+func (t *Tx) InsertAlert(ruleID int64, symbol string, fireNo int, at Times, values string) (bool, error) {
+	res, err := t.stmts.insAlert.Exec(symbol, fireNo, at.Triggered, t.Now, values, at.Source, at.Received, ruleID)
 	if err != nil {
 		return false, err
 	}

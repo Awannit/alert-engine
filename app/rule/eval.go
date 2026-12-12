@@ -19,9 +19,10 @@ const (
 // ValueState says whether an operand value can be compared.
 type ValueState int8
 
-// Value states. Absent is a fundamentals path that does not exist for the
-// symbol: every comparison with it is false. Missing is data we do not have
-// yet (indicator not warmed up, request failed): the comparison is Unknown.
+// Value states. Absent is a value that does not exist (a fundamentals path
+// the symbol lacks, a stream indicator with too few candles): every
+// comparison with it is false. Missing is data we do not have yet (history
+// still downloading, request failed): the comparison is Unknown.
 const (
 	Missing ValueState = iota
 	Known

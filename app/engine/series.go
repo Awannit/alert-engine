@@ -12,15 +12,26 @@ var intervalDur = map[string]int64{
 	rule.Interval1H:   int64(time.Hour / time.Microsecond),
 }
 
+const minute = int64(time.Minute / time.Microsecond)
+
+// candle is a closed candle. at is the market minute whose price is its
+// close, so a late event knows whether it may replace it.
+type candle struct {
+	start, at int64
+	close     float64
+}
+
 // series builds candles of one interval from ticks. A candle closes when the
 // first tick of a later interval arrives; only closed candles feed indicators.
+// An interval without ticks has no candle.
 type series struct {
 	interval  string
 	dur       int64
 	maxKeep   int
-	closes    []float64 // closed candle closes, oldest first (bounded)
+	closed    []candle // closed candles, oldest first (bounded)
 	open      bool
 	openStart int64
+	openAt    int64 // market time of the latest tick in the open candle
 	openClose float64
 	closedNow bool // a candle closed on the tick being processed
 	inds      map[string]*indicator
@@ -51,7 +62,7 @@ func (s *series) add(ts int64, price float64) (start int64, closePrice float64, 
 	s.closedNow = false
 	b := s.bucket(ts)
 	if !s.open {
-		s.open, s.openStart, s.openClose = true, b, price
+		s.open, s.openStart, s.openAt, s.openClose = true, b, ts, price
 		if !s.begun {
 			s.begun, s.first = true, b
 		}
@@ -59,23 +70,47 @@ func (s *series) add(ts int64, price float64) (start int64, closePrice float64, 
 	}
 	if b > s.openStart {
 		start, closePrice = s.openStart, s.openClose
-		s.pushClose(closePrice)
+		s.push(candle{start: start, at: s.openAt, close: closePrice})
 		s.closedNow = true
-		s.openStart, s.openClose = b, price
+		s.openStart, s.openAt, s.openClose = b, ts, price
 		return start, closePrice, true
 	}
-	s.openClose = price
+	s.openAt, s.openClose = ts, price
 	return 0, 0, false
 }
 
-func (s *series) pushClose(c float64) {
-	s.closes = append(s.closes, c)
-	if len(s.closes) > s.maxKeep+s.maxKeep/4 {
-		s.closes = append(s.closes[:0], s.closes[len(s.closes)-s.maxKeep:]...)
+func (s *series) push(c candle) {
+	s.closed = append(s.closed, c)
+	if len(s.closed) > s.maxKeep+s.maxKeep/4 {
+		s.closed = append(s.closed[:0], s.closed[len(s.closed)-s.maxKeep:]...)
 	}
 	for _, ind := range s.inds {
-		ind.feed(c)
+		ind.feed(c.close)
 	}
+}
+
+// correct applies a late price of an earlier market minute to the closed
+// candle it belongs to, and recalculates the indicators. It does nothing if
+// that candle is still open or a later minute already set its close, and it
+// never creates a candle. It reports whether a close changed.
+func (s *series) correct(ts int64, price float64) bool {
+	b := s.bucket(ts)
+	if s.open && b >= s.openStart {
+		return false
+	}
+	for i := len(s.closed) - 1; i >= 0 && s.closed[i].start >= b; i-- {
+		c := &s.closed[i]
+		if c.start != b {
+			continue
+		}
+		if ts/minute < c.at/minute || c.close == price {
+			return false
+		}
+		c.at, c.close = ts, price
+		s.inds = map[string]*indicator{} // recreated from the candles on next use
+		return true
+	}
+	return false
 }
 
 // indicator returns the shared calculation for ind, creating it from the
@@ -85,8 +120,8 @@ func (s *series) indicator(ind *rule.Indicator) *indicator {
 		return x
 	}
 	x := &indicator{c: newCalc(ind), out: ind.OutputIndex}
-	for _, c := range s.closes {
-		x.feed(c)
+	for _, c := range s.closed {
+		x.feed(c.close)
 	}
 	s.inds[ind.Key] = x
 	return x

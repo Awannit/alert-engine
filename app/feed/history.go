@@ -38,39 +38,41 @@ func (f *Feed) warmUp(ctx context.Context) {
 			return
 		case j := <-done:
 			delete(busy, j)
+			continue
 		case <-tick.C:
-			for _, sym := range f.symbols() {
-				need := historyNeeded(f.rules.ForSymbol(sym))
-				if len(need) == 0 {
+		case <-f.kick: // indicators should be ready from the first tick
+		}
+		for _, sym := range f.symbols() {
+			need := historyNeeded(f.rules.ForSymbol(sym))
+			if len(need) == 0 {
+				continue
+			}
+			intervals := make([]string, 0, len(need))
+			for iv := range need {
+				intervals = append(intervals, iv)
+			}
+			missing, err := f.eng.Missing(sym, intervals)
+			if err != nil {
+				f.log.Warn("warm-up", "symbol", sym, "err", err)
+				continue
+			}
+			for iv, epoch := range missing {
+				j := job{sym, iv}
+				if busy[j] || time.Now().Before(notBefore[j]) {
 					continue
 				}
-				intervals := make([]string, 0, len(need))
-				for iv := range need {
-					intervals = append(intervals, iv)
+				select {
+				case slots <- struct{}{}:
+				default:
+					continue // all fetchers busy: try again next second
 				}
-				missing, err := f.eng.Missing(sym, intervals)
-				if err != nil {
-					f.log.Warn("warm-up", "symbol", sym, "err", err)
-					continue
-				}
-				for iv, epoch := range missing {
-					j := job{sym, iv}
-					if busy[j] || time.Now().Before(notBefore[j]) {
-						continue
-					}
-					select {
-					case slots <- struct{}{}:
-					default:
-						continue // all fetchers busy: try again next second
-					}
-					busy[j] = true
-					notBefore[j] = time.Now().Add(retryAfter) // applies only if it fails
-					go func(n, epoch int) {
-						f.fetch(ctx, j, epoch, n)
-						<-slots
-						done <- j
-					}(need[iv], epoch)
-				}
+				busy[j] = true
+				notBefore[j] = time.Now().Add(retryAfter) // applies only if it fails
+				go func(n, epoch int) {
+					f.fetch(ctx, j, epoch, n)
+					<-slots
+					done <- j
+				}(need[iv], epoch)
 			}
 		}
 	}

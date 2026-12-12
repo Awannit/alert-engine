@@ -53,7 +53,7 @@ func serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	eng := engine.New(db, index, nil, log)
+	eng := engine.New(db, index, log)
 	md := marketdata.NewClient(cfg.RESTBaseURL, cfg.APIKey, marketdata.NewLimiter(cfg.CreditsPerMin))
 	bt := backtest.NewService(md, 8)
 
@@ -75,7 +75,8 @@ func serve(ctx context.Context) error {
 		out := gin.H{
 			"rules": index.Count(), "symbols_in_memory": eng.Symbols(),
 			"ticks_applied": eng.Ticks.Load(), "alerts_fired": eng.AlertsFired.Load(),
-			"old_ticks_dropped": eng.OldDropped.Load(), "commit_failures": eng.CommitFails.Load(),
+			"late_corrections": eng.Corrections.Load(), "late_ignored": eng.LateIgnored.Load(),
+			"commit_failures": eng.CommitFails.Load(), "detect_latency": eng.Detect.Summary(),
 			"tick_batch_latency": eng.Process.Summary(), "db_commit": db.Commit.Summary(), "db_write_wait": db.Wait.Summary(),
 			"rest_requests": md.Requests.Load(), "rest_cache_hits": md.CacheHits.Load(),
 			"rest_429": md.RateLimited.Load(), "rest_credits_this_minute": md.Limiter().Used(),

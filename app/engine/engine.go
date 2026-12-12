@@ -22,21 +22,24 @@ const (
 	largeRequest  = 500   // above this, requests take turns so they cannot pin memory together
 )
 
-// Tick is one price. TS is microseconds since the Unix epoch. Gap marks the
+// Tick is one price. Times are microseconds since the Unix epoch. TS is the
+// market time: the submitted timestamp for EVAL: ticks, the start of the
+// market minute for live ones; it places the tick in a candle. At is when the
+// tick reached the engine; a live alert is stamped with it. Gap marks the
 // first tick after ticks for this symbol may have been missed.
 type Tick struct {
 	Symbol string
 	Price  float64
 	TS     int64
+	At     int64
 	Gap    bool
 }
 
 // Engine owns per-symbol state and turns ticks into alerts.
 type Engine struct {
-	db     *store.Store
-	rules  *rule.Index
-	fields FieldSource
-	log    *slog.Logger
+	db    *store.Store
+	rules *rule.Index
+	log   *slog.Logger
 
 	mu   sync.Mutex
 	syms map[string]*symbolState
@@ -44,16 +47,18 @@ type Engine struct {
 	large sync.Mutex // one very large eval request at a time
 
 	Ticks       atomic.Int64 // ticks applied
-	OldDropped  atomic.Int64 // live ticks older than the last one, dropped
+	Corrections atomic.Int64 // late live events that changed a closed candle
+	LateIgnored atomic.Int64 // late live events with no candle to change
 	AlertsFired atomic.Int64
 	CommitFails atomic.Int64
 	Process     *metrics.Latency // tick batch: lock to durable commit
+	Detect      *metrics.Latency // live alert: tick arrival to detected_at
 }
 
 // New returns an engine.
-func New(db *store.Store, rules *rule.Index, fields FieldSource, log *slog.Logger) *Engine {
-	return &Engine{db: db, rules: rules, fields: fields, log: log,
-		syms: map[string]*symbolState{}, Process: metrics.NewLatency(4096)}
+func New(db *store.Store, rules *rule.Index, log *slog.Logger) *Engine {
+	return &Engine{db: db, rules: rules, log: log, syms: map[string]*symbolState{},
+		Process: metrics.NewLatency(4096), Detect: metrics.NewLatency(4096)}
 }
 
 // Symbols returns how many symbols have state in memory.
@@ -138,13 +143,14 @@ type batch struct {
 	pairs   map[pairKey]*pair
 	candles []candleRec
 	evalSym map[string]*symbolState
+	now     int64 // detected_at of the alerts, set by write
 }
 
 type alertRec struct {
 	ruleID int64
 	symbol string
 	fireNo int
-	ts     int64
+	times  store.Times
 	values string
 }
 
@@ -170,8 +176,9 @@ func (b *batch) empty() bool {
 // write saves the batch in one transaction: alerts, the pair states that
 // produced them and EVAL: symbol state commit together or not at all.
 func (b *batch) write(tx *store.Tx) error {
+	b.now = tx.Now
 	for _, a := range b.alerts {
-		if _, err := tx.InsertAlert(a.ruleID, a.symbol, a.fireNo, a.ts, a.values); err != nil {
+		if _, err := tx.InsertAlert(a.ruleID, a.symbol, a.fireNo, a.times, a.values); err != nil {
 			return err
 		}
 	}
@@ -197,17 +204,18 @@ func (b *batch) write(tx *store.Tx) error {
 // changes memory and records writes in b; the caller commits b.
 func (e *Engine) apply(st *symbolState, t Tick, rules []*rule.Rule, b *batch) {
 	if t.Gap {
-		st.prevValid = false
-		for _, s := range st.series {
-			s.reset() // candles are missing: rebuild from the API
-		}
+		st.gap()
+	}
+	times := store.Times{Triggered: t.TS, Source: t.TS, Received: t.At}
+	if !st.eval && t.At != 0 {
+		times.Triggered = t.At // the feed only names the minute
 	}
 	for _, s := range st.series {
 		if start, c, closed := s.add(t.TS, t.Price); closed && st.eval {
 			b.candles = append(b.candles, candleRec{st.sym, s.interval, start, c})
 		}
 	}
-	x := &tickSource{st: st, prevOK: st.prevValid && st.hasTick, prevPrice: st.price, fields: e.fields}
+	x := &tickSource{st: st, prevOK: st.prevValid && st.hasTick, prevPrice: st.price}
 	st.hasTick, st.lastTS, st.price = true, t.TS, t.Price
 	for _, r := range rules {
 		res := rule.Evaluate(r.Cond, x)
@@ -219,7 +227,7 @@ func (e *Engine) apply(st *symbolState, t Tick, rules []*rule.Rule, b *batch) {
 		case res == rule.True && p.state != pairTrue:
 			p.state = pairTrue
 			p.fires++
-			b.alerts = append(b.alerts, alertRec{r.ID, st.sym, p.fires, t.TS, rule.ValuesJSON(r.Cond, x)})
+			b.alerts = append(b.alerts, alertRec{r.ID, st.sym, p.fires, times, rule.ValuesJSON(r.Cond, x)})
 		case res == rule.False && p.state != pairFalse:
 			p.state = pairFalse
 		default:
@@ -234,6 +242,26 @@ func (e *Engine) apply(st *symbolState, t Tick, rules []*rule.Rule, b *batch) {
 	e.Ticks.Add(1)
 }
 
+// correct handles a live event of an earlier market minute. It is not a new
+// price: it only fixes the close of the candle of its minute, and the next
+// ordinary tick is judged against the corrected indicators.
+func (e *Engine) correct(st *symbolState, t Tick) {
+	if t.Gap {
+		st.gap()
+	}
+	changed := false
+	for _, s := range st.series {
+		if s.correct(t.TS, t.Price) {
+			changed = true
+		}
+	}
+	if changed {
+		e.Corrections.Add(1)
+	} else {
+		e.LateIgnored.Add(1)
+	}
+}
+
 // ProcessLive applies live ticks of one symbol, in order, and commits them.
 func (e *Engine) ProcessLive(sym string, ticks []Tick) {
 	start := time.Now()
@@ -246,8 +274,8 @@ func (e *Engine) ProcessLive(sym string, ticks []Tick) {
 	rules := e.rules.ForSymbol(sym)
 	b := newBatch()
 	for _, t := range ticks {
-		if st.hasTick && t.TS < st.lastTS {
-			e.OldDropped.Add(1)
+		if st.hasTick && t.TS/minute < st.lastTS/minute {
+			e.correct(st, t)
 			continue
 		}
 		e.apply(st, t, rules, b)
@@ -262,6 +290,11 @@ func (e *Engine) ProcessLive(sym string, ticks []Tick) {
 		return
 	}
 	e.AlertsFired.Add(int64(len(b.alerts)))
+	for _, a := range b.alerts {
+		if a.times.Received != 0 {
+			e.Detect.Observe(time.Duration(b.now-a.times.Received) * time.Microsecond)
+		}
+	}
 	e.Process.Observe(time.Since(start))
 }
 
@@ -328,6 +361,7 @@ func (e *Engine) ProcessEval(ticks []Tick) error {
 	}
 	b := newBatch()
 	for _, t := range ticks {
+		t.At = start.UnixMicro()
 		e.apply(states[t.Symbol], t, rules[t.Symbol], b)
 	}
 	if err := e.db.Write(b.write); err != nil {

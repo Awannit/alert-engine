@@ -106,3 +106,31 @@ func TestAbsentFieldIsFalse(t *testing.T) {
 		}
 	}
 }
+
+// A stream indicator cannot be combined with 1day data: the daily side would
+// never resolve on ticks, so the rule is refused with the reason.
+func TestMixedIntervals(t *testing.T) {
+	rsi := func(iv string) string {
+		return `{"left":{"indicator":{"name":"rsi","interval":"` + iv + `"}},"op":"lt","right":{"value":40}}`
+	}
+	const price = `{"left":{"price":{}},"op":"gt","right":{"value":1}}`
+	const field = `{"left":{"field":"statistics.valuations_metrics.trailing_pe"},"op":"gt","right":{"value":1}}`
+	for name, c := range map[string]struct {
+		cond      string
+		ok, daily bool
+	}{
+		"two stream intervals": {`{"all":[` + rsi("1min") + `,` + rsi("1h") + `]}`, true, false},
+		"price and 1day":       {`{"all":[` + price + `,` + rsi("1day") + `]}`, true, true},
+		"price and field":      {`{"all":[` + price + `,` + field + `]}`, true, true},
+		"stream and 1day":      {`{"all":[` + rsi("5min") + `,` + rsi("1day") + `]}`, false, false},
+		"stream and field":     {`{"any":[{"all":[` + rsi("1min") + `]},{"all":[` + field + `]}]}`, false, false},
+	} {
+		r, err := Parse([]byte(`{"name":"x","symbols":["AAPL"],"condition":` + c.cond + `}`))
+		switch {
+		case c.ok && (err != nil || r.Daily != c.daily):
+			t.Errorf("%s: %v", name, err)
+		case !c.ok && (err == nil || !strings.Contains(err.Error(), "1day")):
+			t.Errorf("%s: accepted or unclear reason: %v", name, err)
+		}
+	}
+}
