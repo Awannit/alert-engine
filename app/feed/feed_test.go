@@ -1,0 +1,217 @@
+package feed
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Awannit/alert-engine/app/alert"
+	"github.com/Awannit/alert-engine/app/engine"
+	"github.com/Awannit/alert-engine/app/rule"
+	"github.com/Awannit/alert-engine/app/store"
+	"github.com/gorilla/websocket"
+)
+
+// fakeTwelveData is a local stand-in for the price WebSocket. Tests never
+// open a connection to the real service.
+type fakeTwelveData struct {
+	mu      sync.Mutex
+	conn    *websocket.Conn
+	symbols map[string]bool // subscribed on the current connection
+	conns   int
+	silent  bool // stop answering, as a stalled connection would
+}
+
+func (s *fakeTwelveData) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	s.conn, s.symbols, s.conns = conn, map[string]bool{}, s.conns+1
+	s.mu.Unlock()
+	for {
+		_, data, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		var msg struct {
+			Action string
+			Params struct{ Symbols string }
+		}
+		_ = json.Unmarshal(data, &msg)
+		s.mu.Lock()
+		switch {
+		case s.silent:
+		case msg.Action == "heartbeat":
+			_ = conn.WriteJSON(map[string]any{"event": "heartbeat", "status": "ok"})
+		case msg.Action == "subscribe":
+			var ok []map[string]string
+			for _, sym := range strings.Split(msg.Params.Symbols, ",") {
+				s.symbols[sym] = true
+				ok = append(ok, map[string]string{"symbol": sym})
+			}
+			_ = conn.WriteJSON(map[string]any{"event": "subscribe-status", "status": "ok", "success": ok})
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (s *fakeTwelveData) price(sym string, p float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_ = s.conn.WriteJSON(map[string]any{"event": "price", "symbol": sym, "price": p, "timestamp": time.Now().Unix()})
+}
+
+func (s *fakeTwelveData) drop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_ = s.conn.Close()
+	s.symbols = map[string]bool{}
+}
+
+func (s *fakeTwelveData) state() (conns int, symbols map[string]bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]bool{}
+	for k := range s.symbols {
+		out[k] = true
+	}
+	return s.conns, out
+}
+
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+type rig struct {
+	server *fakeTwelveData
+	rules  *rule.Service
+	alerts *alert.Repository
+	feed   *Feed
+}
+
+func start(t *testing.T, stall time.Duration) *rig {
+	t.Helper()
+	server := &fakeTwelveData{}
+	hs := httptest.NewServer(server)
+	db, err := store.Open(filepath.Join(t.TempDir(), "a.db"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	index := rule.NewIndex()
+	eng := engine.New(db, index, nil, log)
+	f := New(Options{APIKey: "test-key", URL: "ws" + strings.TrimPrefix(hs.URL, "http"),
+		MaxSymbols: 500, Workers: 4, StallTimeout: stall}, index, eng, log)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { f.Run(ctx); close(done) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		hs.Close()
+		_ = db.Close()
+	})
+	return &rig{server: server, rules: rule.NewService(db, index, 500), alerts: alert.NewRepository(db), feed: f}
+}
+
+func (r *rig) rule(t *testing.T, cond string, symbol string) {
+	t.Helper()
+	_, err := r.rules.Create("u", []byte(`{"name":"r","symbols":["`+symbol+`"],"condition":`+cond+`}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r *rig) count() int {
+	a, err := r.alerts.Since(context.Background(), "u", 0)
+	if err != nil {
+		return -1
+	}
+	return len(a)
+}
+
+func (r *rig) waitSubscribed(t *testing.T, sym string) {
+	t.Helper()
+	eventually(t, "subscription to "+sym, func() bool { _, s := r.server.state(); return s[sym] })
+}
+
+func TestSubscribeAlertReconnect(t *testing.T) {
+	r := start(t, time.Minute)
+	r.rule(t, `{"left":{"price":{}},"op":"gt","right":{"value":0}}`, "BTC/USD")
+	r.rule(t, `{"left":{"price":{}},"op":"crosses_above","right":{"value":100}}`, "BTC/USD")
+	r.waitSubscribed(t, "BTC/USD")
+	r.server.price("BTC/USD", 90)
+	eventually(t, "the price rule", func() bool { return r.count() == 1 })
+
+	r.server.drop()
+	eventually(t, "reconnect", func() bool { n, s := r.server.state(); return n == 2 && s["BTC/USD"] })
+	r.server.price("BTC/USD", 110) // first tick after a gap: not a crossing
+	r.server.price("BTC/USD", 90)
+	time.Sleep(200 * time.Millisecond)
+	if n := r.count(); n != 1 {
+		t.Fatalf("after the gap: %d alerts, want 1", n)
+	}
+	r.server.price("BTC/USD", 110)
+	eventually(t, "the crossing", func() bool { return r.count() == 2 })
+
+	r.rule(t, `{"left":{"price":{}},"op":"gt","right":{"value":0}}`, "ETH/USD")
+	r.waitSubscribed(t, "ETH/USD")
+}
+
+func TestStalledConnectionIsRebuilt(t *testing.T) {
+	r := start(t, 2*time.Second)
+	r.rule(t, `{"left":{"price":{}},"op":"gt","right":{"value":0}}`, "BTC/USD")
+	r.waitSubscribed(t, "BTC/USD")
+	r.server.mu.Lock()
+	r.server.silent = true
+	r.server.mu.Unlock()
+	eventually(t, "a new connection", func() bool { n, _ := r.server.state(); return n >= 2 })
+	r.server.mu.Lock()
+	r.server.silent = false
+	r.server.mu.Unlock()
+	eventually(t, "resubscribe and alert", func() bool {
+		if _, s := r.server.state(); s["BTC/USD"] {
+			r.server.price("BTC/USD", 5)
+		}
+		return r.count() == 1
+	})
+}
+
+func TestEvictsLongestIdleOnlyWhenFull(t *testing.T) {
+	f := New(Options{MaxSymbols: 2, Workers: 1}, rule.NewIndex(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	t.Cleanup(f.disp.stop)
+	now := time.Now()
+	plan := func(demand map[string]int, at time.Duration) (string, string) {
+		add, remove := f.plan(demand, now.Add(at))
+		return strings.Join(add, ","), strings.Join(remove, ",")
+	}
+	plan(map[string]int{"A": 1}, 0)
+	plan(map[string]int{"A": 1, "B": 1}, 0)
+	if _, rm := plan(map[string]int{"B": 1}, time.Second); rm != "" {
+		t.Fatalf("A is idle but there is room: removed %q", rm)
+	}
+	add, rm := plan(map[string]int{"B": 1, "C": 1}, 2*time.Second)
+	if add != "C" || rm != "A" {
+		t.Fatalf("add %q remove %q, want C and A", add, rm)
+	}
+	if add, rm := plan(map[string]int{"B": 1, "C": 1, "D": 1}, 3*time.Second); add != "" || rm != "" {
+		t.Fatalf("no idle symbol to drop: add %q remove %q", add, rm)
+	}
+}

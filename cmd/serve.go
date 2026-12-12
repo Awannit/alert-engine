@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/Awannit/alert-engine/app/backtest"
 	"github.com/Awannit/alert-engine/app/config"
 	"github.com/Awannit/alert-engine/app/engine"
+	"github.com/Awannit/alert-engine/app/feed"
 	"github.com/Awannit/alert-engine/app/marketdata"
 	"github.com/Awannit/alert-engine/app/rule"
 	"github.com/Awannit/alert-engine/app/server"
@@ -55,8 +57,22 @@ func serve(ctx context.Context) error {
 	md := marketdata.NewClient(cfg.RESTBaseURL, cfg.APIKey, marketdata.NewLimiter(cfg.CreditsPerMin))
 	bt := backtest.NewService(md, 8)
 
+	var live *feed.Feed
+	var feedDone sync.WaitGroup
+	feedCtx, stopFeed := context.WithCancel(ctx)
+	defer stopFeed()
+	if cfg.FeedEnabled {
+		live = feed.New(feed.Options{APIKey: cfg.APIKey, URL: cfg.WSURL, MaxSymbols: cfg.MaxLiveSyms,
+			Workers: cfg.Workers, StallTimeout: cfg.StallTimeout}, index, eng, log)
+		feedDone.Add(1)
+		go func() {
+			defer feedDone.Done()
+			live.Run(feedCtx)
+		}()
+	}
+
 	metrics := func() any {
-		return gin.H{
+		out := gin.H{
 			"rules": index.Count(), "symbols_in_memory": eng.Symbols(),
 			"ticks_applied": eng.Ticks.Load(), "alerts_fired": eng.AlertsFired.Load(),
 			"old_ticks_dropped": eng.OldDropped.Load(), "commit_failures": eng.CommitFails.Load(),
@@ -64,6 +80,10 @@ func serve(ctx context.Context) error {
 			"rest_requests": md.Requests.Load(), "rest_cache_hits": md.CacheHits.Load(),
 			"rest_429": md.RateLimited.Load(), "rest_credits_this_minute": md.Limiter().Used(),
 		}
+		if live != nil {
+			out["feed"] = live.Stats()
+		}
+		return out
 	}
 	router := server.New(log, metrics,
 		rule.NewController(rules, log),
@@ -88,6 +108,8 @@ func serve(ctx context.Context) error {
 		}
 	}
 	log.Info("shutting down")
+	stopFeed()
+	feedDone.Wait() // no more live writes before the database closes
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return srv.Shutdown(sctx)

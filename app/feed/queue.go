@@ -29,17 +29,27 @@ type dispatcher struct {
 	mu     sync.Mutex
 	queues map[string]*queue
 	ready  chan *queue
+	quit   chan struct{}
+	wg     sync.WaitGroup
 	eng    *engine.Engine
 
 	Dropped atomic.Int64 // ticks dropped because a symbol's queue was full
 }
 
 func newDispatcher(eng *engine.Engine, workers int) *dispatcher {
-	d := &dispatcher{queues: map[string]*queue{}, ready: make(chan *queue, 1<<16), eng: eng}
+	d := &dispatcher{queues: map[string]*queue{}, ready: make(chan *queue, 1<<16),
+		quit: make(chan struct{}), eng: eng}
 	for range workers {
+		d.wg.Add(1)
 		go d.work()
 	}
 	return d
+}
+
+// stop ends the workers after their current batch.
+func (d *dispatcher) stop() {
+	close(d.quit)
+	d.wg.Wait()
 }
 
 func (d *dispatcher) queue(sym string) *queue {
@@ -112,20 +122,26 @@ func (d *dispatcher) depth() int {
 }
 
 func (d *dispatcher) work() {
-	for q := range d.ready {
-		q.mu.Lock()
-		batch := q.ticks
-		q.ticks = nil
-		q.mu.Unlock()
+	defer d.wg.Done()
+	for {
+		select {
+		case <-d.quit:
+			return
+		case q := <-d.ready:
+			q.mu.Lock()
+			batch := q.ticks
+			q.ticks = nil
+			q.mu.Unlock()
 
-		d.eng.ProcessLive(q.sym, batch)
+			d.eng.ProcessLive(q.sym, batch)
 
-		q.mu.Lock()
-		again := len(q.ticks) > 0
-		q.scheduled = again
-		q.mu.Unlock()
-		if again {
-			d.ready <- q
+			q.mu.Lock()
+			again := len(q.ticks) > 0
+			q.scheduled = again
+			q.mu.Unlock()
+			if again {
+				d.ready <- q
+			}
 		}
 	}
 }

@@ -16,6 +16,11 @@ import (
 	"github.com/Awannit/alert-engine/app/store"
 )
 
+const (
+	maxInMemory   = 20000 // symbols kept in memory; idle EVAL: ones are evicted
+	maxPerRequest = 10000 // distinct symbols in one POST /eval/ticks
+)
+
 // Tick is one price. TS is microseconds since the Unix epoch. Gap marks the
 // first tick after ticks for this symbol may have been missed.
 type Tick struct {
@@ -61,6 +66,9 @@ func (e *Engine) lock(sym string) (*symbolState, error) {
 		e.mu.Lock()
 		st, ok := e.syms[sym]
 		if !ok {
+			if len(e.syms) >= maxInMemory {
+				e.evictEval()
+			}
 			st = newSymbolState(sym)
 			e.syms[sym] = st
 		}
@@ -90,6 +98,35 @@ func (e *Engine) discard(st *symbolState) {
 		delete(e.syms, st.sym)
 	}
 	e.mu.Unlock()
+}
+
+// Forget drops a live symbol's market data, after it is unsubscribed.
+func (e *Engine) Forget(sym string) {
+	e.mu.Lock()
+	st := e.syms[sym]
+	e.mu.Unlock()
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	e.discard(st)
+	st.mu.Unlock()
+}
+
+// evictEval drops idle EVAL: symbols from memory; their state is saved in
+// the database and reloaded on the next tick. Call with e.mu held. Busy
+// symbols are skipped, so this never blocks.
+func (e *Engine) evictEval() {
+	for sym, st := range e.syms {
+		if len(e.syms) <= maxInMemory*9/10 {
+			return
+		}
+		if st.eval && st.mu.TryLock() {
+			st.dead = true
+			delete(e.syms, sym)
+			st.mu.Unlock()
+		}
+	}
 }
 
 // batch collects the writes produced by a group of ticks.
@@ -244,6 +281,9 @@ func (e *Engine) ProcessEval(ticks []Tick) error {
 			seen[t.Symbol] = true
 			names = append(names, t.Symbol)
 		}
+	}
+	if len(names) > maxPerRequest {
+		return &TickError{Index: 0, Msg: fmt.Sprintf("too many symbols in one request: %d, at most %d", len(names), maxPerRequest)}
 	}
 	sort.Strings(names) // a fixed lock order means overlapping requests cannot deadlock
 	states := make(map[string]*symbolState, len(names))
