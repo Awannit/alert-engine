@@ -3,9 +3,11 @@
 A market alert engine in Go on Twelve Data. Traders create rules over REST; the engine watches the
 live price stream and saves exactly one alert each time a rule's condition becomes true.
 
-- **Public URL:** https://alert-engine-production-725dba05.up.railway.app (no authentication)
-- **API description:** [`/openapi.json`](https://alert-engine-production-725dba05.up.railway.app/openapi.json),
-  health `/healthz`, counters `/metrics`
+- **Dashboard:** https://alert-engine-production-725dba05.up.railway.app (no authentication)
+- **API explorer:** [`/docs`](https://alert-engine-production-725dba05.up.railway.app/docs) (Swagger UI), OpenAPI 3.1 at
+  [`/openapi.json`](https://alert-engine-production-725dba05.up.railway.app/openapi.json)
+- **In this file:** [levels](#levels-completed), [running it](#run-it), [design](#how-it-works),
+  [testing](#testing-guide), [measurements](#measured), [API reference](#api-reference), [limits](#limits)
 
 ## Levels completed
 
@@ -18,7 +20,8 @@ live price stream and saves exactly one alert each time a rule's condition becom
 | 5 Stream at scale | done | load tests [below](#measured) |
 | 6 Fundamentals | done | public evals 3/3 |
 | 7 Daily rules at scale | **not claimed** | the credit limiter and `429` handling are built, but nothing was tested at this scale |
-| 8 News, 9 UI | **not done** | daily rules are evaluated by `backtest` only: no scheduled daily alerts, news or UI |
+| 8 News and earnings alerts | **not done** | `earnings` fields work in backtests; there are no scheduled daily alerts or news |
+| 9 UI | done | [dashboard](#dashboard), used in a browser against the deployed service |
 
 ## Run it
 
@@ -142,17 +145,8 @@ python3 run_evals.py --url https://alert-engine-production-725dba05.up.railway.a
 python3 run_evals.py --url https://alert-engine-production-725dba05.up.railway.app --after-restart state.json
 ```
 
-**3. By hand**
-
-```bash
-U=https://alert-engine-production-725dba05.up.railway.app
-curl -X POST $U/users/me/rules -d '{"name":"demo","symbols":["EVAL:DEMO"],"condition":{"left":{"price":{}},"op":"crosses_above","right":{"value":100}}}'
-curl -X POST $U/eval/ticks -d '{"ticks":[{"symbol":"EVAL:DEMO","price":99,"timestamp":"2026-12-12T15:00:00Z"},{"symbol":"EVAL:DEMO","price":101,"timestamp":"2026-12-12T15:00:01Z"}]}'
-curl $U/users/me/alerts
-```
-
-Ticks of a symbol must not go back in time, so a second run needs a new symbol or later timestamps.
-To watch the live stream, create a rule such as `price gt 0` on `BTC/USD` and skip the ticks call.
+**3. By hand:** the [dashboard](#dashboard), the explorer at `/docs`, or the
+[cURL walkthrough](#curl-walkthrough).
 
 **4. Load tests** (against a local test engine only: they create thousands of rules)
 
@@ -197,6 +191,208 @@ API (`loadtest`, 30 s, users creating, listing, polling and deleting while eval 
 
 In every run above, including the overload, no alert was repeated or invented.
 
+## Dashboard
+
+Open the service's root URL. It is plain HTML and JavaScript served by the engine, and it only calls the
+API below: nothing is evaluated or mocked in the browser.
+
+- **Rules and alerts:** build a rule as a sentence (nested all/any groups, any operand), start from a
+  template, or edit the request JSON; list, delete and backtest rules; watch alerts arrive with their
+  values, timestamps and firing number. The firing number is the alert's place among the alerts of its
+  rule and symbol.
+- **Test with your own ticks:** send prices to an `EVAL:` symbol through `/eval/ticks`.
+- **Engine:** health, live feed, latency and credit counters, and the errors of the page's API requests.
+
+The **trader id** at the top is the `{user_id}` of the API. There are no accounts.
+
+## API reference
+
+Base URL: `https://alert-engine-production-725dba05.up.railway.app`. Bodies are JSON. The same
+description, with schemas and examples, is at [`/openapi.json`](app/server/openapi.json); tests
+([`openapi_test.go`](app/server/openapi_test.go)) fail if a route is missing from it, or if an example or
+response stops matching.
+
+**There is no authentication.** No key, token or special header. Anyone who knows a `user_id` can read
+and change that user's rules.
+
+| Request | Does | Success | Errors |
+|---|---|---|---|
+| `POST /users/{user_id}/rules` | create a rule | `201 {"rule_id":"1"}` | 400, 500 |
+| `GET /users/{user_id}/rules` | list rules, oldest first | `200 {"rules":[...]}` | |
+| `DELETE /users/{user_id}/rules/{rule_id}` | delete; no alert after the reply, past alerts stay | `204` | 404, 500 |
+| `GET /users/{user_id}/rules/{rule_id}/backtest?days=30` | what would have fired | `200 {"alerts":[...]}` | 400, 404, 502 |
+| `GET /users/{user_id}/alerts?since=` | alerts, oldest first | `200 {"alerts":[...]}` | 400, 500 |
+| `POST /eval/ticks` | feed your own ticks | `200 {"accepted":2}` | 400, 500 |
+| `GET /healthz` | liveness | `200 {"status":"ok","uptime_s":42}` | |
+| `GET /metrics` | counters and latency | `200` | |
+| `GET /openapi.json`, `/docs`, `/` | description, explorer, dashboard | `200` | |
+
+`user_id` is any string without a slash.
+
+### Errors
+
+Every error is `{"error": "<what to fix>"}`, for example
+`{"error":"condition.op: unknown operator \"above\": use gt, gte, lt, lte, crosses_above or crosses_below"}`.
+
+| Status | Meaning |
+|---|---|
+| 400 | invalid body or parameter; more than 500 live symbols; a rule that cannot be backtested; the market data API refused the request |
+| 404 | unknown rule (or another user's), unknown route |
+| 405 | wrong method |
+| 500 | storage error; for `/eval/ticks`, nothing was applied |
+| 502 | backtest only: market data unavailable, for example out of credits |
+
+### Rules
+
+```json
+{
+  "name": "Breakout or momentum turn",
+  "symbols": ["BTC/USD", "ETH/USD"],
+  "condition": {"any": [
+    {"all": [
+      {"left": {"price": {}}, "op": "crosses_above",
+       "right": {"indicator": {"name": "ema", "interval": "5min", "time_period": 20}}},
+      {"left": {"indicator": {"name": "rsi", "interval": "1h"}}, "op": "lt", "right": {"value": 70}}
+    ]},
+    {"left": {"indicator": {"name": "macd", "interval": "1min", "output": "macd_hist"}},
+     "op": "crosses_above", "right": {"value": 0}}
+  ]}
+}
+```
+
+| Field | Rules |
+|---|---|
+| `name` | required, not empty |
+| `symbols` | 1 to 1000; one symbol per item, upper-cased, no commas or spaces, at most 64 characters. `EVAL:` symbols are fed only by `/eval/ticks` |
+| `condition` | `{"all":[...]}` (AND), `{"any":[...]}` (OR) or a comparison `{"left","op","right"}`; groups nest to any depth up to 64, at most 2000 conditions |
+
+The body is at most 1 MiB. Each rule watches each of its symbols separately.
+
+**Operands**
+
+| Operand | Meaning |
+|---|---|
+| `{"value": 1.085}` | constant |
+| `{"price": {}}` | stream rules: latest tick; backtests: the day's close |
+| `{"indicator": {...}}` | `name`, `interval`, then the indicator's settings; `output` picks a line |
+| `{"field": "statistics.valuations_metrics.trailing_pe"}` | fundamentals: endpoint, then the path in its response. A number is an array index, `0` the latest report. A path the symbol lacks makes every comparison false |
+
+**Operators:** `gt`, `gte`, `lt`, `lte` compare current values. `crosses_above` is true when before
+`left <= right` and now `left > right`; `crosses_below` is the reverse.
+
+**Intervals:** `1min`, `5min` and `1h` are candles built from the live stream; `1day` is daily data.
+Anything else is a 400.
+
+**Stream indicators**
+
+| `name` | Settings (default) | `output` |
+|---|---|---|
+| `sma`, `ema` | `time_period` (9) | |
+| `rsi` | `time_period` (14) | |
+| `roc` | `time_period` (9) | |
+| `macd` | `fast_period` (12), `slow_period` (26), `signal_period` (9) | `macd` (default), `macd_signal`, `macd_hist` |
+| `bbands` | `time_period` (20), `sd` (2), SMA only | `upper_band` (default), `middle_band`, `lower_band` |
+
+Periods are whole numbers from 1 to 1000, on the close price. On `1day`, any Twelve Data indicator works,
+with its parameters passed through.
+
+**Stream or daily.** A rule with a `1day` indicator or a `field` is a daily rule: it has no live alerts, use
+`backtest`. Every other rule is checked on each tick. Mixing stream intervals with `1day` or `field` is a
+400.
+
+### Alerts
+
+A rule fires for a symbol when its condition **becomes** true, and again only after it has been false; one
+firing is one alert, also across restarts. A condition already true on the first tick fires then.
+Indicators use closed candles, so an indicator crossing is true only on the tick that closes its candle
+(see [behaviour we had to decide](#behaviour-we-had-to-decide)).
+
+```json
+{"alerts": [{"alert_id": "1", "rule_id": "1", "symbol": "EVAL:DEMO",
+  "triggered_at": "2026-12-12T15:00:01.000Z", "detected_at": "2026-12-12T15:00:01.204Z",
+  "values": {"price": 101}}]}
+```
+
+- `triggered_at`: the tick's timestamp for `EVAL:` symbols; the arrival time of the price for live symbols.
+- `detected_at`: when the engine decided. `?since=` filters on it, inclusive.
+- `values`: the operands when it fired, keyed like `price` or `rsi(5min,14)`.
+- Times are RFC 3339 in UTC. Inputs may also be a date or a time without a zone, read as UTC.
+
+### Synthetic ticks
+
+`POST /eval/ticks` takes `{"ticks":[{"symbol","price","timestamp"}]}` and runs the same code as the live
+stream.
+
+- Only `EVAL:` symbols. They have no history download; candles come from the ticks' own timestamps.
+- `timestamp` is RFC 3339, or Unix seconds or milliseconds. A symbol's ticks must not go back in time,
+  across requests and restarts; equal times are applied in order.
+- All or nothing, and the reply comes only after the alerts are saved.
+- At most 10 MiB and 5000 symbols per request.
+
+### Backtest
+
+`GET .../backtest?days=30` (1 to 5000) evaluates the rule on the last N closed daily candles of each
+symbol and answers `{"alerts":[{"symbol","triggered_at":"2026-11-11","values":{...}}]}`. The day before
+the window sets the starting state. A `field` has its current value on every day. Rules that use stream
+intervals get a 400. It costs REST credits ([how credits are spent](#how-credits-are-spent)).
+
+### Health and metrics
+
+`GET /metrics` returns `uptime_s`, `goroutines`, `heap_mb`, `sys_mb` and `engine`: counters (`rules`,
+`ticks_applied`, `ticks_failed`, `alerts_fired`, `late_corrections`, `late_ignored`, `commit_failures`,
+`rest_requests`, `rest_429`, ...), latency summaries `{count,p50_ms,p95_ms,p99_ms,max_ms}`
+(`detect_latency`, `tick_batch_latency`, `db_commit`, `db_write_wait`) and, with the live feed on, `feed`
+(`connected`, `subscribed`, `refused`, `queue_depth`, `queue_dropped`, `seconds_since_data`, ...).
+
+### cURL walkthrough
+
+Run the blocks in order in one shell.
+
+```bash
+U=https://alert-engine-production-725dba05.up.railway.app
+S=EVAL:DEMO-$(date +%s)
+curl -s $U/healthz
+```
+
+Create a rule and keep its id:
+
+```bash
+RULE=$(curl -s -X POST $U/users/demo/rules -d "{\"name\":\"Above 100\",\"symbols\":[\"$S\"],\"condition\":{\"left\":{\"price\":{}},\"op\":\"crosses_above\",\"right\":{\"value\":100}}}" | sed 's/[^0-9]//g'); echo "rule $RULE"
+```
+
+Send two ticks that cross the level, then read rules and alerts:
+
+```bash
+curl -s -X POST $U/eval/ticks -d "{\"ticks\":[{\"symbol\":\"$S\",\"price\":99,\"timestamp\":\"2026-12-12T15:00:00.000Z\"},{\"symbol\":\"$S\",\"price\":101,\"timestamp\":\"2026-12-12T15:00:01.000Z\"}]}"
+```
+
+```bash
+curl -s $U/users/demo/rules
+```
+
+```bash
+curl -s "$U/users/demo/alerts?since=2026-12-12T00:00:00Z"
+```
+
+Backtest a daily rule (uses Twelve Data credits):
+
+```bash
+DAILY=$(curl -s -X POST $U/users/demo/rules -d '{"name":"AAPL above SMA","symbols":["AAPL"],"condition":{"left":{"price":{}},"op":"crosses_above","right":{"indicator":{"name":"sma","interval":"1day","time_period":20}}}}' | sed 's/[^0-9]//g')
+curl -s "$U/users/demo/rules/$DAILY/backtest?days=60"
+```
+
+See an error, then clean up:
+
+```bash
+curl -s -X POST $U/users/demo/rules -d '{"name":"x","symbols":["BTC/USD"],"condition":{"left":{"price":{}},"op":"above","right":{"value":1}}}'
+```
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" -X DELETE $U/users/demo/rules/$RULE
+curl -s -o /dev/null -w "%{http_code}\n" -X DELETE $U/users/demo/rules/$DAILY
+curl -s $U/metrics
+```
+
 ## Code layout
 
 | Path | |
@@ -206,7 +402,8 @@ In every run above, including the overload, no alert was repeated or invented.
 | `app/feed` | WebSocket supervisor, subscriptions, per-symbol queues, warm-up |
 | `app/backtest` | daily backtest |
 | `app/marketdata` | REST client: credit limiter, cache, request merging |
-| `app/alert`, `app/store`, `app/server`, `app/httpx` | alerts API, SQLite, router, helpers |
+| `app/alert`, `app/store`, `app/server`, `app/httpx` | alerts API, SQLite, router and OpenAPI description, helpers |
+| `app/web` | dashboard and API explorer: static files that call the public API |
 | `cmd` | `serve`, `loadtest`, `feedload` |
 
 A new operand is added in `app/rule` (parse and validate) and one `case` in each value source (live and

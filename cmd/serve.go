@@ -20,6 +20,7 @@ import (
 	"github.com/Awannit/alert-engine/app/rule"
 	"github.com/Awannit/alert-engine/app/server"
 	"github.com/Awannit/alert-engine/app/store"
+	"github.com/Awannit/alert-engine/app/web"
 	"github.com/gin-gonic/gin"
 	"github.com/spf13/cobra"
 )
@@ -91,6 +92,7 @@ func serve(ctx context.Context) error {
 		alert.NewController(alert.NewRepository(db), log),
 		engine.NewController(eng, log),
 		backtest.NewController(bt, rules, log),
+		web.Pages{},
 	)
 	srv := &http.Server{
 		Addr: cfg.Addr, Handler: router,

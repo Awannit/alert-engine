@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Alert engine</title>
+  <link rel="stylesheet" href="/ui/style.css">
+</head>
+<body>
+  <header>
+    <h1>Alert engine</h1>
+    <label class="user">Trader id
+      <input id="user" autocomplete="off" spellcheck="false" maxlength="64">
+    </label>
+    <p id="status" class="status" role="status">Checking the engine</p>
+    <a href="/docs">API explorer</a>
+  </header>
+
+  <nav aria-label="Views">
+    <button type="button" data-view="alerts" aria-current="page">Rules and alerts</button>
+    <button type="button" data-view="ticks">Test with your own ticks</button>
+    <button type="button" data-view="engine">Engine</button>
+  </nav>
+
+  <main>
+    <div id="view-alerts" class="columns">
+      <div>
+        <section aria-labelledby="h-new">
+          <h2 id="h-new">New alert rule</h2>
+          <div id="templates" class="chips"></div>
+          <form id="rule-form">
+            <label class="line">Call it <input id="rule-name" maxlength="120" placeholder="Bitcoin breakout"></label>
+            <label class="line">Watch <input id="rule-symbols" spellcheck="false" placeholder="BTC/USD, ETH/USD"></label>
+            <div id="symbol-chips" class="chips"></div>
+            <div id="builder"></div>
+            <p id="sentence" class="sentence"></p>
+            <details>
+              <summary>Request JSON</summary>
+              <label class="check"><input type="checkbox" id="custom"> Edit the JSON by hand</label>
+              <textarea id="json" rows="12" spellcheck="false" readonly aria-label="Rule JSON"></textarea>
+            </details>
+            <button type="submit" class="primary">Create rule</button>
+            <p id="rule-result" class="result" role="status"></p>
+          </form>
+        </section>
+
+        <section aria-labelledby="h-rules">
+          <h2 id="h-rules">Active rules <span id="rule-count" class="count"></span></h2>
+          <ul id="rules" class="list"></ul>
+        </section>
+      </div>
+
+      <section aria-labelledby="h-alerts">
+        <h2 id="h-alerts">Fired alerts <span id="alert-count" class="count"></span></h2>
+        <p id="alert-note" class="note">Updates every 3 seconds. Times are UTC.</p>
+        <ul id="alerts" class="list"></ul>
+      </section>
+    </div>
+
+    <div id="view-ticks" hidden>
+      <section aria-labelledby="h-ticks">
+        <h2 id="h-ticks">Send ticks through <code>/eval/ticks</code></h2>
+        <p class="note">They run through the same engine as live prices. Only <code>EVAL:</code> symbols. Ticks are stamped one second apart, ending now.</p>
+        <form id="tick-form">
+          <label class="line">Symbol <input id="tick-symbol" value="EVAL:DEMO" spellcheck="false"></label>
+          <label class="line">Prices, in order <input id="tick-prices" value="99, 101" spellcheck="false" inputmode="decimal"></label>
+          <button type="submit" class="primary">Send ticks</button>
+          <button type="button" id="tick-rule">Set up a rule that these ticks fire</button>
+          <p id="tick-result" class="result" role="status"></p>
+        </form>
+        <details>
+          <summary>Last request sent</summary>
+          <pre id="tick-json">Nothing sent yet.</pre>
+        </details>
+      </section>
+    </div>
+
+    <div id="view-engine" hidden>
+      <section aria-labelledby="h-metrics">
+        <h2 id="h-metrics">Engine</h2>
+        <div id="metrics" class="metrics"></div>
+        <details>
+          <summary>All metrics as JSON</summary>
+          <pre id="metrics-json"></pre>
+        </details>
+      </section>
+      <section aria-labelledby="h-log">
+        <h2 id="h-log">API requests from this page</h2>
+        <p class="note">Your actions, and every request that failed.</p>
+        <table>
+          <thead><tr><th>Time</th><th>Request</th><th>Status</th><th>Took</th><th>Error</th></tr></thead>
+          <tbody id="log"></tbody>
+        </table>
+      </section>
+    </div>
+  </main>
+
+  <script src="/ui/app.js"></script>
+</body>
+</html>
