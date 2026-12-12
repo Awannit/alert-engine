@@ -20,7 +20,7 @@ const (
 	pingEvery      = 10 * time.Second
 	pingTimeout    = 5 * time.Second
 	connectTimeout = 10 * time.Second
-	warmWait       = 5 * time.Second // longest a symbol is held back for its history
+	warmWait       = 5 * time.Second // longest a symbol's ticks wait for its history
 	eventBuffer    = 1 << 16
 )
 
@@ -47,11 +47,12 @@ type Feed struct {
 	history History
 	kick    chan struct{} // new subscriptions: warm them up now
 
-	mu      sync.RWMutex
-	subs    map[string]time.Time // subscribed symbol -> idle since (zero: in use)
-	refused map[string]bool      // symbols Twelve Data would not subscribe
+	mu        sync.RWMutex
+	subs      map[string]time.Time // subscribed symbol -> idle since (zero: in use)
+	refused   map[string]bool      // symbols Twelve Data would not subscribe
+	streaming map[string]bool      // confirmed on this connection: ticks are flowing to us
 
-	waiting map[string]time.Time // not yet subscribed: waiting for history (session goroutine only)
+	warmWait time.Duration
 
 	connected atomic.Bool
 	lastData  atomic.Int64 // unix nanoseconds of the last price or heartbeat
@@ -66,7 +67,7 @@ type Feed struct {
 // New returns a feed. Call Run to start it.
 func New(opt Options, rules *rule.Index, eng *engine.Engine, log *slog.Logger) *Feed {
 	return &Feed{opt: opt, rules: rules, eng: eng, log: log,
-		subs: map[string]time.Time{}, refused: map[string]bool{}, waiting: map[string]time.Time{},
+		subs: map[string]time.Time{}, refused: map[string]bool{}, streaming: map[string]bool{}, warmWait: warmWait,
 		disp: newDispatcher(eng, opt.Workers), history: opt.History, kick: make(chan struct{}, 1)}
 }
 
@@ -120,6 +121,7 @@ func (f *Feed) session(ctx context.Context) error {
 	}
 	defer client.Disconnect()
 	f.sessions.Add(1)
+	f.forgetStreaming()
 	if all := f.symbols(); len(all) > 0 {
 		_ = client.Subscribe(all) // not connected yet: the SDK sends it on connect
 	}
@@ -156,6 +158,7 @@ func (f *Feed) session(ctx context.Context) error {
 			f.log.Warn("live feed", "err", f.redact(err))
 		case <-client.Reconnecting():
 			f.connected.Store(false)
+			f.forgetStreaming()
 		case <-client.Reconnected():
 			f.connected.Store(true)
 			f.disp.markGap()
@@ -192,6 +195,7 @@ func (f *Feed) price(ev ws.PriceEvent) {
 		ts = at
 	}
 	f.prices.Add(1)
+	f.confirm(sym)
 	f.disp.push(engine.Tick{Symbol: sym, Price: ev.Price, TS: ts, At: at})
 }
 
@@ -213,7 +217,39 @@ func (f *Feed) subscribedName(symbol, exchange string) string {
 	return ""
 }
 
+// confirm records that a symbol's prices are now being sent to us. Only then
+// is its history fetched, so nothing can fall between the two.
+func (f *Feed) confirm(sym string) {
+	f.mu.RLock()
+	known := f.streaming[sym]
+	f.mu.RUnlock()
+	if known {
+		return
+	}
+	f.mu.Lock()
+	f.streaming[sym] = true
+	f.mu.Unlock()
+	f.warmNow()
+}
+
+func (f *Feed) forgetStreaming() {
+	f.mu.Lock()
+	clear(f.streaming)
+	f.mu.Unlock()
+}
+
+func (f *Feed) isStreaming(sym string) bool {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.streaming[sym]
+}
+
 func (f *Feed) status(ev ws.SubscribeStatusEvent) {
+	for _, s := range ev.Success {
+		if sym := f.subscribedName(s.Symbol, s.Exchange); sym != "" {
+			f.confirm(sym)
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, s := range ev.Success {
@@ -229,7 +265,7 @@ func (f *Feed) status(ev ws.SubscribeStatusEvent) {
 // reached, drops the longest-idle ones.
 func (f *Feed) reconcile(client *ws.Client) {
 	now := time.Now()
-	add, remove := f.plan(f.warmFirst(f.rules.Demand(), now), now)
+	add, remove := f.plan(f.rules.Demand(), now)
 	if len(remove) > 0 {
 		if err := client.Unsubscribe(remove); err != nil {
 			f.log.Warn("unsubscribe", "err", f.redact(err))
@@ -238,39 +274,28 @@ func (f *Feed) reconcile(client *ws.Client) {
 			f.eng.Forget(s)
 		}
 	}
+	// Held before subscribing, so that no tick is processed too early.
+	for _, s := range add {
+		if f.awaitsHistory(s) {
+			f.disp.hold(s, now.Add(f.warmWait))
+		}
+	}
+	// Stop holding when time is up, or when a price rule has appeared.
+	for s, until := range f.disp.held() {
+		if now.After(until) || !f.awaitsHistory(s) {
+			f.disp.release(s)
+		}
+	}
 	if len(add) > 0 {
 		if err := client.Subscribe(add); err != nil {
 			f.log.Warn("subscribe", "err", f.redact(err)) // the SDK resends on reconnect
 		}
 		f.log.Info("subscribing", "symbols", len(add))
-		f.warmNow()
 	}
 }
 
-// warmFirst removes from demand the new symbols whose rules all need
-// indicators and have no history yet, so that their indicators are ready on
-// the first tick. A symbol with a price rule is never held back.
-func (f *Feed) warmFirst(demand map[string]int, now time.Time) map[string]int {
-	for sym := range demand {
-		f.mu.RLock()
-		_, subscribed := f.subs[sym]
-		f.mu.RUnlock()
-		if subscribed || !f.awaitsHistory(sym) {
-			delete(f.waiting, sym)
-			continue
-		}
-		since, ok := f.waiting[sym]
-		if !ok {
-			since, f.waiting[sym] = now, now
-			f.warmNow()
-		}
-		if now.Sub(since) < warmWait {
-			delete(demand, sym)
-		}
-	}
-	return demand
-}
-
+// awaitsHistory reports a symbol whose rules all need indicators and lack
+// history. Such a symbol's ticks can wait; a price rule must never wait.
 func (f *Feed) awaitsHistory(sym string) bool {
 	if f.history == nil || !rule.ValidSymbol(sym) {
 		return false
@@ -329,6 +354,7 @@ func (f *Feed) plan(demand map[string]int, now time.Time) (add, remove []string)
 		for _, s := range remove {
 			delete(f.subs, s)
 			delete(f.refused, s)
+			delete(f.streaming, s)
 		}
 		add = add[:min(len(add), max(f.opt.MaxSymbols-len(f.subs), 0))]
 	}

@@ -26,9 +26,9 @@ func (e *Engine) Missing(sym string, intervals []string) (map[string]int, error)
 
 // AddHistory merges candles downloaded from the API (oldest first) into a
 // live symbol: the API's candles cover the time before the first candle built
-// from ticks, the engine's own candles everything after. If no tick has come
-// yet, the API's forming candle becomes the open one.
-func (e *Engine) AddHistory(sym, interval string, epoch int, now int64, candles []Candle) error {
+// from ticks, the engine's own candles everything after. If no tick has been
+// applied yet, ticks continue the API's newest candle.
+func (e *Engine) AddHistory(sym, interval string, epoch int, candles []Candle) error {
 	st, err := e.lock(sym)
 	if err != nil {
 		return err
@@ -38,7 +38,7 @@ func (e *Engine) AddHistory(sym, interval string, epoch int, now int64, candles 
 	if s == nil || s.warm || s.epoch != epoch || st.eval {
 		return nil
 	}
-	s.merge(now, candles)
+	s.merge(candles)
 	return nil
 }
 
@@ -49,8 +49,9 @@ func (s *series) reset() {
 	s.epoch++
 }
 
-func (s *series) merge(now int64, candles []Candle) {
-	if n := len(candles); n > 0 {
+func (s *series) merge(candles []Candle) {
+	n := len(candles)
+	if n > 0 {
 		offset := candles[n-1].Start % s.dur
 		if offset != s.offset {
 			// Ticks were bucketed on the wrong grid: drop those candles.
@@ -58,11 +59,15 @@ func (s *series) merge(now int64, candles []Candle) {
 			s.offset = offset
 		}
 	}
-	cutoff := s.bucket(now)
-	if s.begun {
-		cutoff = s.first
+	// The API's candles are taken up to the first candle our ticks built.
+	// With no tick yet, the API's newest candle is left open: it may still be
+	// forming, and keeping it open means ticks can never build it twice.
+	forming := !s.begun && n > 0
+	cutoff := s.first
+	if forming {
+		cutoff = candles[n-1].Start
 	}
-	merged := make([]candle, 0, len(candles)+len(s.closed))
+	merged := make([]candle, 0, n+len(s.closed))
 	for _, c := range candles {
 		if c.Start < cutoff {
 			// The API's close counts as the candle's last minute.
@@ -73,9 +78,7 @@ func (s *series) merge(now int64, candles []Candle) {
 	if len(s.closed) > s.maxKeep {
 		s.closed = s.closed[len(s.closed)-s.maxKeep:]
 	}
-	// Continue the forming candle with our own ticks, so the minutes between
-	// this download and the first tick are not lost.
-	if n := len(candles); !s.begun && n > 0 && candles[n-1].Start == cutoff {
+	if forming {
 		s.open, s.openStart, s.openAt, s.openClose = true, cutoff, cutoff, candles[n-1].Close
 		s.begun, s.first = true, cutoff
 	}

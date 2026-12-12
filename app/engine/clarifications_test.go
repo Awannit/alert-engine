@@ -23,6 +23,21 @@ func (f *fixture) live(m int, price float64) {
 	f.eng.ProcessLive("BTC/USD", []Tick{{Symbol: "BTC/USD", Price: price, TS: ts, At: ts}})
 }
 
+// warm loads an empty history for BTC/USD, as for a symbol with no past
+// candles. Until then its live indicators stay unknown.
+func (f *fixture) warm(intervals ...string) {
+	f.t.Helper()
+	missing, err := f.eng.Missing("BTC/USD", intervals)
+	if err != nil || len(missing) != len(intervals) {
+		f.t.Fatal(missing, err)
+	}
+	for iv, epoch := range missing {
+		if err := f.eng.AddHistory("BTC/USD", iv, epoch, nil); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
 func (f *fixture) values(i int) map[string]float64 {
 	f.t.Helper()
 	m := map[string]float64{}
@@ -134,7 +149,7 @@ func TestLiveUnreadyKeepsStateUntilHistoryLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.eng.AddHistory("BTC/USD", "1min", missing["1min"], t0.UnixMicro(), candles(t0.Add(-time.Minute), 5)); err != nil {
+	if err := f.eng.AddHistory("BTC/USD", "1min", missing["1min"], candles(t0.Add(-time.Minute), 5)); err != nil {
 		t.Fatal(err)
 	}
 	f.live(0, 99)
@@ -191,6 +206,7 @@ func TestLateEventCorrectsItsCandle(t *testing.T) {
 	f := newFixture(t)
 	f.rule(above100, "BTC/USD")
 	f.rule(smaOver("1min", "100"), "BTC/USD")
+	f.warm("1min")
 	f.live(0, 90)
 	f.live(1, 95)
 	f.live(0, 120)
@@ -208,6 +224,7 @@ func TestLateEventCorrectsItsCandle(t *testing.T) {
 func TestCorrectionNeverCreatesACrossing(t *testing.T) {
 	f := newFixture(t)
 	f.rule(smaCrosses100, "BTC/USD")
+	f.warm("1min")
 	f.live(0, 90)
 	f.live(1, 95)
 	f.live(0, 120) // lifts the closed candle over the level
@@ -220,6 +237,7 @@ func TestCorrectionNeverCreatesACrossing(t *testing.T) {
 func TestLateEventInALongerCandle(t *testing.T) {
 	f := newFixture(t)
 	f.rule(smaOver("5min", "100"), "BTC/USD")
+	f.warm("5min")
 	f.live(0, 10)
 	f.live(4, 20)
 	f.live(5, 30) // closes the 5min candle at 20
@@ -237,6 +255,7 @@ func TestLateEventInALongerCandle(t *testing.T) {
 func TestLateEventNeverCreatesACandle(t *testing.T) {
 	f := newFixture(t)
 	f.rule(smaOver("1min", "100"), "BTC/USD")
+	f.warm("1min")
 	f.live(0, 90)
 	f.live(2, 95)
 	f.live(1, 500)

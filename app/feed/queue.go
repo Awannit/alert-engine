@@ -6,6 +6,7 @@ package feed
 import (
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/Awannit/alert-engine/app/engine"
 )
@@ -21,6 +22,9 @@ type queue struct {
 	ticks     []engine.Tick
 	scheduled bool
 	gap       bool // ticks may have been missed: mark the next one
+	// Non-zero while the symbol's history loads: ticks are kept, not yet
+	// processed, at the latest until this time.
+	heldUntil time.Time
 }
 
 // dispatcher routes ticks to per-symbol queues without ever blocking the
@@ -78,12 +82,48 @@ func (d *dispatcher) push(t engine.Tick) {
 		t.Gap, q.gap = true, false
 	}
 	q.ticks = append(q.ticks, t)
-	schedule := !q.scheduled
-	q.scheduled = true
+	schedule := !q.scheduled && q.heldUntil.IsZero()
+	q.scheduled = q.scheduled || schedule
 	q.mu.Unlock()
 	if schedule {
 		d.ready <- q // never blocks: each queue is in ready at most once
 	}
+}
+
+// hold keeps a symbol's ticks waiting until release is called.
+func (d *dispatcher) hold(sym string, until time.Time) {
+	q := d.queue(sym)
+	q.mu.Lock()
+	q.heldUntil = until
+	q.mu.Unlock()
+}
+
+// release lets a held symbol's ticks be processed, in the order they came.
+func (d *dispatcher) release(sym string) {
+	q := d.queue(sym)
+	q.mu.Lock()
+	schedule := !q.heldUntil.IsZero() && !q.scheduled && len(q.ticks) > 0
+	q.heldUntil = time.Time{}
+	q.scheduled = q.scheduled || schedule
+	q.mu.Unlock()
+	if schedule {
+		d.ready <- q
+	}
+}
+
+// held returns the symbols being held, with their deadlines.
+func (d *dispatcher) held() map[string]time.Time {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := map[string]time.Time{}
+	for sym, q := range d.queues {
+		q.mu.Lock()
+		if !q.heldUntil.IsZero() {
+			out[sym] = q.heldUntil
+		}
+		q.mu.Unlock()
+	}
+	return out
 }
 
 // markGap flags the next tick of each symbol (or of all symbols when none
@@ -99,7 +139,9 @@ func (d *dispatcher) markGap(syms ...string) {
 	for _, s := range syms {
 		q := d.queue(s)
 		q.mu.Lock()
-		q.gap = true
+		// A held symbol with no tick yet has nothing to be discontinuous
+		// with, and a gap would throw away the history being loaded for it.
+		q.gap = q.gap || q.heldUntil.IsZero() || len(q.ticks) > 0
 		q.mu.Unlock()
 	}
 }
@@ -136,7 +178,7 @@ func (d *dispatcher) work() {
 			d.eng.ProcessLive(q.sym, batch)
 
 			q.mu.Lock()
-			again := len(q.ticks) > 0
+			again := len(q.ticks) > 0 && q.heldUntil.IsZero()
 			q.scheduled = again
 			q.mu.Unlock()
 			if again {

@@ -25,19 +25,24 @@ func (x *tickSource) Current(o *rule.Operand) rule.Value {
 		return rule.Num(x.st.price)
 	case rule.KindIndicator:
 		s := x.st.seriesFor(o.Ind.Interval)
-		if s == nil {
+		if s == nil || x.pending(s) {
 			return rule.Value{}
 		}
 		v := s.indicator(o.Ind).cur
-		// Too few candles: every comparison is false. A live symbol whose
-		// history is still downloading stays unknown instead, so a restart
-		// or reconnect cannot re-arm a rule and alert twice.
-		if v.S == rule.Missing && (x.st.eval || s.warm) {
-			v.S = rule.Absent
+		if v.S == rule.Missing {
+			v.S = rule.Absent // too few candles: every comparison is false
 		}
 		return v
 	}
 	return rule.Value{}
+}
+
+// pending reports a live series whose history has not loaded. Its indicators
+// stay unknown, even if our own ticks already give a number: nothing is
+// decided on incomplete data, and a restart or reconnect cannot re-arm a rule
+// and alert twice.
+func (x *tickSource) pending(s *series) bool {
+	return !x.st.eval && !s.warm
 }
 
 // Previous is the operand's value on the previous tick. For a candle
@@ -56,7 +61,7 @@ func (x *tickSource) Previous(o *rule.Operand) rule.Value {
 			return rule.Value{}
 		}
 		s := x.st.seriesFor(o.Ind.Interval)
-		if s == nil {
+		if s == nil || x.pending(s) {
 			return rule.Value{}
 		}
 		ind := s.indicator(o.Ind)

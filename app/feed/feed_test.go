@@ -30,6 +30,7 @@ type fakeTwelveData struct {
 	symbols map[string]bool // subscribed on the current connection
 	conns   int
 	silent  bool // stop answering, as a stalled connection would
+	quiet   bool // accept subscriptions without confirming them
 }
 
 func (s *fakeTwelveData) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -61,7 +62,9 @@ func (s *fakeTwelveData) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				s.symbols[sym] = true
 				ok = append(ok, map[string]string{"symbol": sym})
 			}
-			_ = conn.WriteJSON(map[string]any{"event": "subscribe-status", "status": "ok", "success": ok})
+			if !s.quiet {
+				_ = conn.WriteJSON(map[string]any{"event": "subscribe-status", "status": "ok", "success": ok})
+			}
 		}
 		s.mu.Unlock()
 	}
@@ -145,6 +148,15 @@ func (r *rig) rule(t *testing.T, cond string, symbol string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func (r *rig) list(t *testing.T) []alert.Alert {
+	t.Helper()
+	a, err := r.alerts.Since(context.Background(), "u", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
 }
 
 func (r *rig) count() int {
@@ -292,34 +304,104 @@ func TestLiveAlertUsesArrivalTime(t *testing.T) {
 	}
 }
 
-// slowHistory answers only when released.
-type slowHistory struct{ release chan struct{} }
+// slowHistory answers only when released, and records what was asked. Its
+// candles close at 7, 8 and 9, the last three minutes before the request.
+type slowHistory struct {
+	release chan struct{}
+	asked   atomic.Int64
+}
 
-func (h slowHistory) Intraday(ctx context.Context, _, _ string, _ int) ([]marketdata.Bar, error) {
+func newSlowHistory() *slowHistory { return &slowHistory{release: make(chan struct{})} }
+
+func (h *slowHistory) Intraday(ctx context.Context, _, _ string, _ int) ([]marketdata.Bar, error) {
+	h.asked.Add(1)
+	start := time.Now().UTC().Truncate(time.Minute).Add(-3 * time.Minute)
 	select {
 	case <-h.release:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	start := time.Now().UTC().Truncate(time.Minute).Add(-3 * time.Minute)
 	return []marketdata.Bar{{Start: start, Close: 7}, {Start: start.Add(time.Minute), Close: 8}, {Start: start.Add(2 * time.Minute), Close: 9}}, nil
 }
 
-// A symbol whose rules all need indicators is subscribed once its history is
-// in, so the first tick is judged; a symbol with a price rule does not wait.
-func TestIndicatorSymbolsWarmBeforeSubscribing(t *testing.T) {
-	history := slowHistory{release: make(chan struct{})}
+const smaPositive = `{"left":{"indicator":{"name":"sma","interval":"1min","time_period":2}},"op":"gt","right":{"value":0}}`
+
+// History is asked for only once prices are flowing, ticks that arrive during
+// the download are kept, and the very first one is judged with the history in.
+func TestTicksDuringHistoryLoadAreKept(t *testing.T) {
+	history := newSlowHistory()
 	r := start(t, time.Minute, history)
-	r.rule(t, `{"left":{"indicator":{"name":"sma","interval":"1min","time_period":2}},"op":"gt","right":{"value":0}}`, "ETH/USD")
-	r.rule(t, `{"left":{"price":{}},"op":"gt","right":{"value":100}}`, "BTC/USD")
-	eventually(t, "the price symbol", func() bool { _, s := r.server.state(); return s["BTC/USD"] })
-	if _, s := r.server.state(); s["ETH/USD"] {
-		t.Fatal("subscribed before its history arrived")
+	r.server.mu.Lock()
+	r.server.quiet = true
+	r.server.mu.Unlock()
+	r.rule(t, smaPositive, "ETH/USD")
+	eventually(t, "the subscription", func() bool { _, s := r.server.state(); return s["ETH/USD"] })
+	time.Sleep(1500 * time.Millisecond)
+	if n := history.asked.Load(); n != 0 {
+		t.Fatal("history asked for before the stream was confirmed")
+	}
+
+	// The first price confirms the stream.
+	r.server.price("ETH/USD", 1)
+	eventually(t, "the history request, with the tick held", func() bool {
+		return history.asked.Load() == 1 && r.feed.disp.depth() == 1
+	})
+	if n := r.feed.eng.Ticks.Load(); n != 0 {
+		t.Fatalf("applied %d ticks before the history arrived", n)
+	}
+	released := time.Now()
+	close(history.release)
+	eventually(t, "an alert from the very first tick", func() bool { return r.count() == 1 })
+
+	a := r.list(t)[0]
+	if v := string(a.Values); v != `{"sma(1min,2)":8.5}` {
+		t.Fatalf("values %s, want the average of 8 and 9 from history", v)
+	}
+	// Arrival time, not the time it was processed.
+	triggered, _ := time.Parse(time.RFC3339Nano, a.TriggeredAt)
+	detected, _ := time.Parse(time.RFC3339Nano, a.DetectedAt)
+	if triggered.After(released) || detected.Before(released.Truncate(time.Millisecond)) {
+		t.Fatalf("released %s, triggered %s, detected %s", released, a.TriggeredAt, a.DetectedAt)
+	}
+}
+
+// Price rules never wait: alone, or on a symbol that also has indicator rules.
+func TestPriceRulesDoNotWaitForHistory(t *testing.T) {
+	history := newSlowHistory() // never released
+	r := start(t, time.Minute, history)
+	above := `{"left":{"price":{}},"op":"gt","right":{"value":100}}`
+	r.rule(t, above, "BTC/USD")
+	r.rule(t, above, "ETH/USD")
+	r.rule(t, smaPositive, "ETH/USD")
+	eventually(t, "the subscriptions", func() bool {
+		_, s := r.server.state()
+		return s["BTC/USD"] && s["ETH/USD"]
+	})
+	r.server.price("BTC/USD", 101)
+	r.server.price("ETH/USD", 101)
+	eventually(t, "both price alerts", func() bool { return r.count() == 2 })
+}
+
+// If the history is late, the ticks are processed after the wait, but the
+// indicator rules stay pending, however many candles the ticks have built.
+func TestLateHistoryLeavesIndicatorRulesPending(t *testing.T) {
+	history := newSlowHistory()
+	r := start(t, time.Minute, history)
+	r.feed.warmWait = 200 * time.Millisecond
+	r.rule(t, smaPositive, "ETH/USD")
+	eventually(t, "the subscription", func() bool { _, s := r.server.state(); return s["ETH/USD"] })
+	now := time.Now()
+	for m := 3; m >= 0; m-- { // three candles close: enough for sma(2)
+		r.server.priceAt("ETH/USD", 1, now.Add(-time.Duration(m)*time.Minute))
+	}
+	eventually(t, "the held ticks", func() bool { return r.feed.eng.Ticks.Load() == 4 })
+	if r.count() != 0 {
+		t.Fatal("an alert from candles whose history had not loaded")
 	}
 	close(history.release)
-	eventually(t, "the indicator symbol", func() bool { _, s := r.server.state(); return s["ETH/USD"] })
+	eventually(t, "the history", func() bool { return r.feed.warmed.Load() == 1 })
 	r.server.price("ETH/USD", 1)
-	eventually(t, "an alert from the very first tick", func() bool { return r.count() == 1 })
+	eventually(t, "the rule, once ready", func() bool { return r.count() == 1 })
 }
 
 // While the database is stuck, a symbol's queue fills and further ticks are

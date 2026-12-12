@@ -16,15 +16,16 @@ const (
 	retryAfter = 30 * time.Second
 )
 
-// History downloads closed candles, to warm up indicators on live symbols.
+// History downloads candles, to warm up indicators on live symbols. Without
+// it, live indicator rules never become ready.
 type History interface {
 	Intraday(ctx context.Context, symbol, interval string, n int) ([]marketdata.Bar, error)
 }
 
 type job struct{ symbol, interval string }
 
-// warmUp fetches candle history for every symbol whose rules use indicators,
-// and again after a gap. Price-only rules never wait for it.
+// warmUp fetches candle history for every subscribed symbol whose rules use
+// indicators, and again after a gap. Price-only rules never wait for it.
 func (f *Feed) warmUp(ctx context.Context) {
 	slots := make(chan struct{}, fetchers)
 	done := make(chan job, fetchers)
@@ -40,9 +41,12 @@ func (f *Feed) warmUp(ctx context.Context) {
 			delete(busy, j)
 			continue
 		case <-tick.C:
-		case <-f.kick: // indicators should be ready from the first tick
+		case <-f.kick: // a subscription was just confirmed
 		}
-		for sym := range f.rules.Demand() { // includes symbols not subscribed yet
+		for sym := range f.rules.Demand() {
+			if !f.isStreaming(sym) {
+				continue // until ticks flow, a download could miss some
+			}
 			need := historyNeeded(f.rules.ForSymbol(sym))
 			if len(need) == 0 {
 				continue
@@ -88,11 +92,14 @@ func (f *Feed) fetch(ctx context.Context, j job, epoch, n int) {
 	for i, b := range bars {
 		candles[i] = engine.Candle{Start: b.Start.UnixMicro(), Close: b.Close}
 	}
-	if err := f.eng.AddHistory(j.symbol, j.interval, epoch, time.Now().UnixMicro(), candles); err != nil {
+	if err := f.eng.AddHistory(j.symbol, j.interval, epoch, candles); err != nil {
 		f.log.Warn("warm-up", "symbol", j.symbol, "err", err)
 		return
 	}
 	f.warmed.Add(1)
+	if !f.awaitsHistory(j.symbol) {
+		f.disp.release(j.symbol)
+	}
 }
 
 // historyNeeded returns, for each interval the rules compute indicators on,

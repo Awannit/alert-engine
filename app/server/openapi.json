@@ -3,7 +3,7 @@
  "info": {
   "title": "alert-engine",
   "version": "1.0.0",
-  "description": "Market alert engine on Twelve Data. A rule fires when its condition becomes true, and again only after it has been false. A rule with a 1day indicator or a field is a daily rule (use backtest); every other rule runs on ticks. Mixing 1min/5min/1h indicators with 1day indicators or fields is rejected with 400. An indicator crossing is true only on the tick that closes its candle. Until an indicator has enough candles, every comparison with it is false."
+  "description": "Market alert engine on Twelve Data. A rule fires when its condition becomes true, and again only after it has been false. A rule with a 1day indicator or a field is a daily rule (use backtest); every other rule runs on ticks. Mixing 1min/5min/1h indicators with 1day indicators or fields is rejected with 400. An indicator crossing is true only on the tick that closes its candle. Until an indicator has enough candles, every comparison with it is false. A live symbol first downloads its candle history: until then its indicator rules are pending (not evaluated), while price rules run at once."
  },
  "paths": {
   "/users/{user_id}/rules": {
