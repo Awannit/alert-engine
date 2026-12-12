@@ -1,1 +1,682 @@
-{"openapi": "3.0.3", "info": {"title": "alert-engine", "version": "0.1.0"}, "paths": {}}
+{
+ "openapi": "3.0.3",
+ "info": {
+  "title": "alert-engine",
+  "version": "1.0.0",
+  "description": "Market alert engine on Twelve Data. A rule fires when its condition becomes true, and again only after it has been false. A rule with a 1day indicator or a field and no 1min/5min/1h indicator is a daily rule (use backtest); every other rule runs on live ticks."
+ },
+ "paths": {
+  "/users/{user_id}/rules": {
+   "post": {
+    "summary": "Create a rule",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RuleInput"
+       },
+       "examples": {
+        "stream": {
+         "value": {
+          "name": "EUR/USD above 1.085 with low RSI",
+          "symbols": [
+           "EUR/USD"
+          ],
+          "condition": {
+           "all": [
+            {
+             "left": {
+              "price": {}
+             },
+             "op": "crosses_above",
+             "right": {
+              "value": 1.085
+             }
+            },
+            {
+             "left": {
+              "indicator": {
+               "name": "rsi",
+               "interval": "5min",
+               "time_period": 14
+              }
+             },
+             "op": "lt",
+             "right": {
+              "value": 40
+             }
+            }
+           ]
+          }
+         }
+        },
+        "daily": {
+         "value": {
+          "name": "AAPL crosses above its SMA",
+          "symbols": [
+           "AAPL"
+          ],
+          "condition": {
+           "left": {
+            "price": {}
+           },
+           "op": "crosses_above",
+           "right": {
+            "indicator": {
+             "name": "sma",
+             "interval": "1day",
+             "time_period": 20
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Created",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "rule_id": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "The message says which field to fix",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "get": {
+    "summary": "List the user's rules",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Rules",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "rules": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Rule"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/users/{user_id}/rules/{rule_id}": {
+   "delete": {
+    "summary": "Delete a rule; no alerts are created after the reply",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "rule_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Deleted"
+     },
+     "404": {
+      "description": "Unknown rule",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/users/{user_id}/alerts": {
+   "get": {
+    "summary": "List alerts, oldest first",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "since",
+      "in": "query",
+      "schema": {
+       "type": "string",
+       "format": "date-time"
+      },
+      "description": "Only alerts with detected_at >= since (inclusive)."
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Alerts",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "alerts": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Alert"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "Bad since",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/users/{user_id}/rules/{rule_id}/backtest": {
+   "get": {
+    "summary": "What the rule would have fired over the last N trading days",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "rule_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "days",
+      "in": "query",
+      "schema": {
+       "type": "integer",
+       "default": 30,
+       "minimum": 1,
+       "maximum": 5000
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Alerts",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "alerts": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "symbol": {
+              "type": "string"
+             },
+             "triggered_at": {
+              "type": "string",
+              "format": "date"
+             },
+             "values": {
+              "type": "object",
+              "additionalProperties": {
+               "type": "number"
+              }
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "Rule cannot be backtested, or the market data API refused it",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "Unknown rule",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "502": {
+      "description": "Market data unavailable",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/eval/ticks": {
+   "post": {
+    "summary": "Feed ticks into the engine. Same code path as the live stream. EVAL: symbols only. All or nothing.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "ticks"
+        ],
+        "properties": {
+         "ticks": {
+          "type": "array",
+          "items": {
+           "$ref": "#/components/schemas/Tick"
+          }
+         }
+        }
+       },
+       "example": {
+        "ticks": [
+         {
+          "symbol": "EVAL:A",
+          "price": 1.0849,
+          "timestamp": "2026-12-12T15:00:00.120Z"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "All ticks processed and their alerts saved",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "accepted": {
+           "type": "integer"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "Nothing was applied, e.g. 'ticks[3]: EVAL:A timestamp ... is before the previous tick'",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/healthz": {
+   "get": {
+    "summary": "Liveness",
+    "responses": {
+     "200": {
+      "description": "ok"
+     }
+    }
+   }
+  },
+  "/metrics": {
+   "get": {
+    "summary": "Counters and latency percentiles",
+    "responses": {
+     "200": {
+      "description": "metrics"
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "schemas": {
+   "Condition": {
+    "description": "all (AND), any (OR) or a comparison, nested to any depth.",
+    "oneOf": [
+     {
+      "type": "object",
+      "required": [
+       "all"
+      ],
+      "properties": {
+       "all": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+         "$ref": "#/components/schemas/Condition"
+        }
+       }
+      }
+     },
+     {
+      "type": "object",
+      "required": [
+       "any"
+      ],
+      "properties": {
+       "any": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+         "$ref": "#/components/schemas/Condition"
+        }
+       }
+      }
+     },
+     {
+      "type": "object",
+      "required": [
+       "left",
+       "op",
+       "right"
+      ],
+      "properties": {
+       "left": {
+        "$ref": "#/components/schemas/Operand"
+       },
+       "op": {
+        "type": "string",
+        "enum": [
+         "gt",
+         "gte",
+         "lt",
+         "lte",
+         "crosses_above",
+         "crosses_below"
+        ]
+       },
+       "right": {
+        "$ref": "#/components/schemas/Operand"
+       }
+      }
+     }
+    ]
+   },
+   "Operand": {
+    "oneOf": [
+     {
+      "type": "object",
+      "required": [
+       "value"
+      ],
+      "properties": {
+       "value": {
+        "type": "number"
+       }
+      },
+      "description": "A constant."
+     },
+     {
+      "type": "object",
+      "required": [
+       "price"
+      ],
+      "properties": {
+       "price": {
+        "type": "object"
+       }
+      },
+      "description": "Stream rules: price of the latest tick. Daily rules: close of the latest daily candle."
+     },
+     {
+      "type": "object",
+      "required": [
+       "indicator"
+      ],
+      "properties": {
+       "indicator": {
+        "$ref": "#/components/schemas/Indicator"
+       }
+      }
+     },
+     {
+      "type": "object",
+      "required": [
+       "field"
+      ],
+      "properties": {
+       "field": {
+        "type": "string",
+        "example": "earnings.earnings.0.surprise_prc"
+       }
+      },
+      "description": "Fundamentals: endpoint and path in its response; a number is an array index. A path the symbol does not have makes every comparison false."
+     }
+    ]
+   },
+   "Indicator": {
+    "type": "object",
+    "required": [
+     "name",
+     "interval"
+    ],
+    "description": "Stream intervals (1min, 5min, 1h): sma, ema, rsi, macd, bbands, roc. 1day: any Twelve Data indicator with its parameters.",
+    "properties": {
+     "name": {
+      "type": "string",
+      "example": "rsi"
+     },
+     "interval": {
+      "type": "string",
+      "enum": [
+       "1min",
+       "5min",
+       "1h",
+       "1day"
+      ]
+     },
+     "time_period": {
+      "type": "integer"
+     },
+     "fast_period": {
+      "type": "integer"
+     },
+     "slow_period": {
+      "type": "integer"
+     },
+     "signal_period": {
+      "type": "integer"
+     },
+     "sd": {
+      "type": "number"
+     },
+     "output": {
+      "type": "string",
+      "description": "macd: macd, macd_signal, macd_hist. bbands: upper_band, middle_band, lower_band. Default: the first."
+     }
+    },
+    "additionalProperties": true
+   },
+   "RuleInput": {
+    "type": "object",
+    "required": [
+     "name",
+     "symbols",
+     "condition"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "symbols": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "minItems": 1,
+      "maxItems": 1000
+     },
+     "condition": {
+      "$ref": "#/components/schemas/Condition"
+     }
+    }
+   },
+   "Rule": {
+    "allOf": [
+     {
+      "$ref": "#/components/schemas/RuleInput"
+     },
+     {
+      "type": "object",
+      "properties": {
+       "rule_id": {
+        "type": "string"
+       }
+      }
+     }
+    ]
+   },
+   "Alert": {
+    "type": "object",
+    "properties": {
+     "alert_id": {
+      "type": "string"
+     },
+     "rule_id": {
+      "type": "string"
+     },
+     "symbol": {
+      "type": "string"
+     },
+     "triggered_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Time of the tick that fired the rule"
+     },
+     "detected_at": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "values": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "number"
+      }
+     }
+    }
+   },
+   "Tick": {
+    "type": "object",
+    "required": [
+     "symbol",
+     "price",
+     "timestamp"
+    ],
+    "properties": {
+     "symbol": {
+      "type": "string",
+      "example": "EVAL:A"
+     },
+     "price": {
+      "type": "number"
+     },
+     "timestamp": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   },
+   "Error": {
+    "type": "object",
+    "properties": {
+     "error": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ }
+}

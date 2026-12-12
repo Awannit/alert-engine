@@ -215,3 +215,20 @@ func TestEvictsLongestIdleOnlyWhenFull(t *testing.T) {
 		t.Fatalf("no idle symbol to drop: add %q remove %q", add, rm)
 	}
 }
+
+func TestFullQueueDropsAndMarksGap(t *testing.T) {
+	d := newDispatcher(nil, 0) // no workers: the queue can only fill up
+	t.Cleanup(d.stop)
+	for i := range queueLimit + 5 {
+		d.push(engine.Tick{Symbol: "BTC/USD", Price: float64(i)})
+	}
+	if d.depth() != queueLimit || d.Dropped.Load() != 5 {
+		t.Fatalf("depth %d dropped %d", d.depth(), d.Dropped.Load())
+	}
+	q := d.queue("BTC/USD")
+	q.ticks = nil
+	d.push(engine.Tick{Symbol: "BTC/USD", Price: 1})
+	if !q.ticks[0].Gap {
+		t.Fatal("the first tick after a drop must be marked as following a gap")
+	}
+}
