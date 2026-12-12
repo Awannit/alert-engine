@@ -63,3 +63,24 @@ func TestGapDiscardsCandlesAndStaleHistory(t *testing.T) {
 		t.Fatal("history must be fetched again after a gap")
 	}
 }
+
+// With no tick yet, the API's forming candle is continued by the first ticks,
+// so the minute it covers is not lost even if it ends before a tick arrives.
+func TestFormingCandleFromHistoryIsContinued(t *testing.T) {
+	f := newFixture(t)
+	f.rule(`{"left":{"indicator":{"name":"sma","interval":"1min","time_period":3}},"op":"gt","right":{"value":0}}`, "BTC/USD")
+	missing, err := f.eng.Missing("BTC/USD", []string{"1min"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Downloaded during the minute t0: 9 is still forming.
+	if err := f.eng.AddHistory("BTC/USD", "1min", missing["1min"], t0.Add(30*time.Second).UnixMicro(),
+		candles(t0.Add(-2*time.Minute), 7, 8, 9)); err != nil {
+		t.Fatal(err)
+	}
+	f.eng.ProcessLive("BTC/USD", []Tick{liveTick(t0.Add(time.Minute), 100, false)})
+	f.want(1, "the first tick closes the forming candle")
+	if v := string(f.alerts()[0].Values); v != `{"sma(1min,3)":8}` {
+		t.Fatalf("values %s, want the average of 7, 8, 9", v)
+	}
+}

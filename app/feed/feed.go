@@ -20,6 +20,7 @@ const (
 	pingEvery      = 10 * time.Second
 	pingTimeout    = 5 * time.Second
 	connectTimeout = 10 * time.Second
+	warmWait       = 5 * time.Second // longest a symbol is held back for its history
 	eventBuffer    = 1 << 16
 )
 
@@ -50,6 +51,8 @@ type Feed struct {
 	subs    map[string]time.Time // subscribed symbol -> idle since (zero: in use)
 	refused map[string]bool      // symbols Twelve Data would not subscribe
 
+	waiting map[string]time.Time // not yet subscribed: waiting for history (session goroutine only)
+
 	connected atomic.Bool
 	lastData  atomic.Int64 // unix nanoseconds of the last price or heartbeat
 
@@ -63,7 +66,7 @@ type Feed struct {
 // New returns a feed. Call Run to start it.
 func New(opt Options, rules *rule.Index, eng *engine.Engine, log *slog.Logger) *Feed {
 	return &Feed{opt: opt, rules: rules, eng: eng, log: log,
-		subs: map[string]time.Time{}, refused: map[string]bool{},
+		subs: map[string]time.Time{}, refused: map[string]bool{}, waiting: map[string]time.Time{},
 		disp: newDispatcher(eng, opt.Workers), history: opt.History, kick: make(chan struct{}, 1)}
 }
 
@@ -225,7 +228,8 @@ func (f *Feed) status(ev ws.SubscribeStatusEvent) {
 // reconcile subscribes to new symbols and, only when the symbol limit is
 // reached, drops the longest-idle ones.
 func (f *Feed) reconcile(client *ws.Client) {
-	add, remove := f.plan(f.rules.Demand(), time.Now())
+	now := time.Now()
+	add, remove := f.plan(f.warmFirst(f.rules.Demand(), now), now)
 	if len(remove) > 0 {
 		if err := client.Unsubscribe(remove); err != nil {
 			f.log.Warn("unsubscribe", "err", f.redact(err))
@@ -239,10 +243,58 @@ func (f *Feed) reconcile(client *ws.Client) {
 			f.log.Warn("subscribe", "err", f.redact(err)) // the SDK resends on reconnect
 		}
 		f.log.Info("subscribing", "symbols", len(add))
-		select {
-		case f.kick <- struct{}{}:
-		default:
+		f.warmNow()
+	}
+}
+
+// warmFirst removes from demand the new symbols whose rules all need
+// indicators and have no history yet, so that their indicators are ready on
+// the first tick. A symbol with a price rule is never held back.
+func (f *Feed) warmFirst(demand map[string]int, now time.Time) map[string]int {
+	for sym := range demand {
+		f.mu.RLock()
+		_, subscribed := f.subs[sym]
+		f.mu.RUnlock()
+		if subscribed || !f.awaitsHistory(sym) {
+			delete(f.waiting, sym)
+			continue
 		}
+		since, ok := f.waiting[sym]
+		if !ok {
+			since, f.waiting[sym] = now, now
+			f.warmNow()
+		}
+		if now.Sub(since) < warmWait {
+			delete(demand, sym)
+		}
+	}
+	return demand
+}
+
+func (f *Feed) awaitsHistory(sym string) bool {
+	if f.history == nil || !rule.ValidSymbol(sym) {
+		return false
+	}
+	rules := f.rules.ForSymbol(sym)
+	for _, r := range rules {
+		if len(historyNeeded([]*rule.Rule{r})) == 0 {
+			return false // a price rule: it must not wait
+		}
+	}
+	need := historyNeeded(rules)
+	intervals := make([]string, 0, len(need))
+	for iv := range need {
+		intervals = append(intervals, iv)
+	}
+	missing, err := f.eng.Missing(sym, intervals)
+	return err == nil && len(missing) > 0
+}
+
+// warmNow asks the warm-up loop to look for missing history at once.
+func (f *Feed) warmNow() {
+	select {
+	case f.kick <- struct{}{}:
+	default:
 	}
 }
 

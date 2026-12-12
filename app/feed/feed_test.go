@@ -16,6 +16,7 @@ import (
 
 	"github.com/Awannit/alert-engine/app/alert"
 	"github.com/Awannit/alert-engine/app/engine"
+	"github.com/Awannit/alert-engine/app/marketdata"
 	"github.com/Awannit/alert-engine/app/rule"
 	"github.com/Awannit/alert-engine/app/store"
 	"github.com/gorilla/websocket"
@@ -109,7 +110,7 @@ type rig struct {
 	feed   *Feed
 }
 
-func start(t *testing.T, stall time.Duration) *rig {
+func start(t *testing.T, stall time.Duration, history ...History) *rig {
 	t.Helper()
 	server := &fakeTwelveData{}
 	hs := httptest.NewServer(server)
@@ -122,6 +123,9 @@ func start(t *testing.T, stall time.Duration) *rig {
 	eng := engine.New(db, index, log)
 	f := New(Options{APIKey: "test-key", URL: "ws" + strings.TrimPrefix(hs.URL, "http"),
 		MaxSymbols: 500, Workers: 4, StallTimeout: stall}, index, eng, log)
+	if len(history) > 0 {
+		f.history = history[0]
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { f.Run(ctx); close(done) }()
@@ -285,4 +289,34 @@ func TestLiveAlertUsesArrivalTime(t *testing.T) {
 	if err != nil || at.Before(before.Truncate(time.Millisecond)) || at.After(time.Now()) {
 		t.Fatalf("triggered_at %s, sent at %s (%v)", got[0].TriggeredAt, before.UTC(), err)
 	}
+}
+
+// slowHistory answers only when released.
+type slowHistory struct{ release chan struct{} }
+
+func (h slowHistory) Intraday(ctx context.Context, _, _ string, _ int) ([]marketdata.Bar, error) {
+	select {
+	case <-h.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	start := time.Now().UTC().Truncate(time.Minute).Add(-3 * time.Minute)
+	return []marketdata.Bar{{Start: start, Close: 7}, {Start: start.Add(time.Minute), Close: 8}, {Start: start.Add(2 * time.Minute), Close: 9}}, nil
+}
+
+// A symbol whose rules all need indicators is subscribed once its history is
+// in, so the first tick is judged; a symbol with a price rule does not wait.
+func TestIndicatorSymbolsWarmBeforeSubscribing(t *testing.T) {
+	history := slowHistory{release: make(chan struct{})}
+	r := start(t, time.Minute, history)
+	r.rule(t, `{"left":{"indicator":{"name":"sma","interval":"1min","time_period":2}},"op":"gt","right":{"value":0}}`, "ETH/USD")
+	r.rule(t, `{"left":{"price":{}},"op":"gt","right":{"value":100}}`, "BTC/USD")
+	eventually(t, "the price symbol", func() bool { _, s := r.server.state(); return s["BTC/USD"] })
+	if _, s := r.server.state(); s["ETH/USD"] {
+		t.Fatal("subscribed before its history arrived")
+	}
+	close(history.release)
+	eventually(t, "the indicator symbol", func() bool { _, s := r.server.state(); return s["ETH/USD"] })
+	r.server.price("ETH/USD", 1)
+	eventually(t, "an alert from the very first tick", func() bool { return r.count() == 1 })
 }

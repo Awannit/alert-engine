@@ -23,8 +23,8 @@ type History interface {
 
 type job struct{ symbol, interval string }
 
-// warmUp fetches candle history for every subscribed symbol whose rules use
-// indicators, and again after a gap. Price-only rules never wait for it.
+// warmUp fetches candle history for every symbol whose rules use indicators,
+// and again after a gap. Price-only rules never wait for it.
 func (f *Feed) warmUp(ctx context.Context) {
 	slots := make(chan struct{}, fetchers)
 	done := make(chan job, fetchers)
@@ -42,7 +42,7 @@ func (f *Feed) warmUp(ctx context.Context) {
 		case <-tick.C:
 		case <-f.kick: // indicators should be ready from the first tick
 		}
-		for _, sym := range f.symbols() {
+		for sym := range f.rules.Demand() { // includes symbols not subscribed yet
 			need := historyNeeded(f.rules.ForSymbol(sym))
 			if len(need) == 0 {
 				continue

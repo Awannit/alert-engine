@@ -1,6 +1,6 @@
 package engine
 
-// Candle is one closed candle downloaded from the API.
+// Candle is one candle downloaded from the API.
 type Candle struct {
 	Start int64 // microseconds since the Unix epoch
 	Close float64
@@ -24,9 +24,10 @@ func (e *Engine) Missing(sym string, intervals []string) (map[string]int, error)
 	return out, nil
 }
 
-// AddHistory merges candles downloaded from the API (closed, oldest first)
-// into a live symbol: the API's candles cover the time before the first
-// candle built from ticks, the engine's own candles everything after.
+// AddHistory merges candles downloaded from the API (oldest first) into a
+// live symbol: the API's candles cover the time before the first candle built
+// from ticks, the engine's own candles everything after. If no tick has come
+// yet, the API's forming candle becomes the open one.
 func (e *Engine) AddHistory(sym, interval string, epoch int, now int64, candles []Candle) error {
 	st, err := e.lock(sym)
 	if err != nil {
@@ -71,6 +72,12 @@ func (s *series) merge(now int64, candles []Candle) {
 	s.closed = append(merged, s.closed...)
 	if len(s.closed) > s.maxKeep {
 		s.closed = s.closed[len(s.closed)-s.maxKeep:]
+	}
+	// Continue the forming candle with our own ticks, so the minutes between
+	// this download and the first tick are not lost.
+	if n := len(candles); !s.begun && n > 0 && candles[n-1].Start == cutoff {
+		s.open, s.openStart, s.openAt, s.openClose = true, cutoff, cutoff, candles[n-1].Close
+		s.begun, s.first = true, cutoff
 	}
 	s.inds = map[string]*indicator{} // recreated from the full history on use
 	s.warm = true

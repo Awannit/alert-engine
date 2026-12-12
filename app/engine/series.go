@@ -68,6 +68,9 @@ func (s *series) add(ts int64, price float64) (start int64, closePrice float64, 
 		}
 		return 0, 0, false
 	}
+	if b < s.openStart {
+		return 0, 0, false // older than the forming candle taken from the API
+	}
 	if b > s.openStart {
 		start, closePrice = s.openStart, s.openClose
 		s.push(candle{start: start, at: s.openAt, close: closePrice})
