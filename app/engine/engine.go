@@ -18,7 +18,8 @@ import (
 
 const (
 	maxInMemory   = 20000 // symbols kept in memory; idle EVAL: ones are evicted
-	maxPerRequest = 10000 // distinct symbols in one POST /eval/ticks
+	maxPerRequest = 5000  // distinct symbols in one POST /eval/ticks
+	largeRequest  = 500   // above this, requests take turns so they cannot pin memory together
 )
 
 // Tick is one price. TS is microseconds since the Unix epoch. Gap marks the
@@ -39,6 +40,8 @@ type Engine struct {
 
 	mu   sync.Mutex
 	syms map[string]*symbolState
+
+	large sync.Mutex // one very large eval request at a time
 
 	Ticks       atomic.Int64 // ticks applied
 	OldDropped  atomic.Int64 // live ticks older than the last one, dropped
@@ -284,6 +287,10 @@ func (e *Engine) ProcessEval(ticks []Tick) error {
 	}
 	if len(names) > maxPerRequest {
 		return &TickError{Index: 0, Msg: fmt.Sprintf("too many symbols in one request: %d, at most %d", len(names), maxPerRequest)}
+	}
+	if len(names) > largeRequest {
+		e.large.Lock()
+		defer e.large.Unlock()
 	}
 	sort.Strings(names) // a fixed lock order means overlapping requests cannot deadlock
 	states := make(map[string]*symbolState, len(names))

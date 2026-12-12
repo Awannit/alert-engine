@@ -244,7 +244,7 @@ func (f *Feed) plan(demand map[string]int, now time.Time) (add, remove []string)
 		}
 	}
 	for s := range demand {
-		if _, ok := f.subs[s]; !ok {
+		if _, ok := f.subs[s]; !ok && rule.ValidSymbol(s) {
 			add = append(add, s)
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -298,6 +299,9 @@ func indicator(raw json.RawMessage, path string) (*Indicator, error) {
 		}
 		ind.Params[k] = s
 	}
+	if err := checkOutput(ind, path); err != nil {
+		return nil, err
+	}
 	if interval == Interval1Day {
 		ind.Key = key(ind)
 		return ind, nil
@@ -307,6 +311,26 @@ func indicator(raw json.RawMessage, path string) (*Indicator, error) {
 	}
 	ind.Key = key(ind)
 	return ind, nil
+}
+
+// checkOutput validates "output" for the indicators whose lines we know.
+// A single-line indicator's own name (or "value") means its only line.
+func checkOutput(ind *Indicator, path string) error {
+	outputs, ok := StreamIndicators[ind.Name]
+	if !ok || ind.Output == "" {
+		return nil // other daily indicators are checked against the API answer
+	}
+	if len(outputs) == 1 {
+		if ind.Output != ind.Name && ind.Output != outputs[0] {
+			return bad(path+".output", "%s has one line: omit output or use %q", ind.Name, ind.Name)
+		}
+		ind.Output = ""
+		return nil
+	}
+	if !slices.Contains(outputs, ind.Output) {
+		return bad(path+".output", "%s outputs are %s", ind.Name, strings.Join(outputs, ", "))
+	}
+	return nil
 }
 
 // streamSettings fills and checks the settings the engine computes itself.

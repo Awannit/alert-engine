@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 // EvalPrefix marks symbols that only receive ticks from POST /eval/ticks.
@@ -23,6 +24,19 @@ type Rule struct {
 	Cond      *Condition
 	Daily     bool // evaluated on daily candles (1day indicators or fields, no stream indicators)
 	CreatedAt int64
+}
+
+const maxSymbolLen = 64
+
+// ValidSymbol reports whether s can be one symbol. A comma would be read as
+// a list by the WebSocket API, so it could subscribe far more than one.
+func ValidSymbol(s string) bool {
+	if len(s) > maxSymbolLen {
+		return false
+	}
+	return !strings.ContainsFunc(s, func(r rune) bool {
+		return r == ',' || unicode.IsSpace(r) || unicode.IsControl(r)
+	})
 }
 
 // NormalizeSymbol trims a symbol and upper-cases it. For EVAL: symbols only
@@ -71,6 +85,10 @@ func Parse(raw []byte) (*Rule, error) {
 		s = NormalizeSymbol(s)
 		if s == "" || s == EvalPrefix {
 			return nil, bad(fmt.Sprintf("symbols[%d]", i), "must not be empty")
+		}
+		if !ValidSymbol(s) {
+			return nil, bad(fmt.Sprintf("symbols[%d]", i),
+				"%q is not a symbol: one symbol per array item, without commas or spaces, at most %d characters", s, maxSymbolLen)
 		}
 		if !seen[s] {
 			seen[s] = true
