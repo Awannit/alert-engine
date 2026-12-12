@@ -59,7 +59,7 @@
          "value": {
           "name": "Above 100",
           "symbols": [
-           "EVAL:DEMO"
+           "EVAL:DOCS"
           ],
           "condition": {
            "left": {
@@ -276,7 +276,7 @@
            "rule_id": "1",
            "name": "Above 100",
            "symbols": [
-            "EVAL:DEMO"
+            "EVAL:DOCS"
            ],
            "condition": {
             "left": {
@@ -510,7 +510,7 @@
           {
            "alert_id": "1",
            "rule_id": "1",
-           "symbol": "EVAL:DEMO",
+           "symbol": "EVAL:DOCS",
            "triggered_at": "2026-12-12T15:00:01.000Z",
            "detected_at": "2026-12-12T15:00:01.204Z",
            "values": {
@@ -569,12 +569,12 @@
        "example": {
         "ticks": [
          {
-          "symbol": "EVAL:DEMO",
+          "symbol": "EVAL:DOCS",
           "price": 99,
           "timestamp": "2026-12-12T15:00:00.000Z"
          },
          {
-          "symbol": "EVAL:DEMO",
+          "symbol": "EVAL:DOCS",
           "price": 101,
           "timestamp": "2026-12-12T15:00:01.000Z"
          }
@@ -605,7 +605,7 @@
          "$ref": "#/components/schemas/Error"
         },
         "example": {
-         "error": "ticks[1]: EVAL:DEMO timestamp 2026-12-12T15:00:00.000000Z is before the previous tick 2026-12-12T15:00:01.000000Z"
+         "error": "ticks[1]: EVAL:DOCS timestamp 2026-12-12T15:00:00.000000Z is before the previous tick 2026-12-12T15:00:01.000000Z"
         }
        }
       }
@@ -1057,7 +1057,7 @@
       "type": "string",
       "pattern": "^[Ee][Vv][Aa][Ll]:.+",
       "examples": [
-       "EVAL:DEMO"
+       "EVAL:DOCS"
       ]
      },
      "price": {
