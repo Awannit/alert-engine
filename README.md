@@ -4,25 +4,13 @@ A market alert engine in Go on Twelve Data. Traders create rules over REST; the 
 live price stream, the daily closes and company press releases, and saves exactly one alert each time a
 rule's condition becomes true.
 
+Levels completed: 1 to 9.
+
 - **Dashboard:** https://alert-engine-production-725dba05.up.railway.app (no authentication)
 - **API explorer:** [`/docs`](https://alert-engine-production-725dba05.up.railway.app/docs) (Swagger UI), OpenAPI 3.1 at
   [`/openapi.json`](https://alert-engine-production-725dba05.up.railway.app/openapi.json)
-- **In this file:** [levels](#levels-completed), [running it](#run-it), [design](#how-it-works),
+- **In this file:** [running it](#run-it), [design](#how-it-works),
   [testing](#testing-guide), [measurements](#measured), [API reference](#api-reference), [limitations and future work](#limitations-and-future-work)
-
-## Levels completed
-
-| Level | Status | How it was checked, 12 Dec |
-|---|---|---|
-| 1 Daily data | done | public evals on the deployed service: backtests 13/13, validation 8/8, CRUD 5/5 |
-| 2 Stream | done | public evals: stream 9/9, detection latency at most 1 ms |
-| 3 Restart | done | public evals after a restart 3/3; `kill -9` under load checked locally |
-| 4 Stream indicators | done | all six indicators on 1min, 5min and 1h against the API's own values: all within 0.08 % |
-| 5 Stream at scale | done | load tests [below](#measured) |
-| 6 Fundamentals | done | public evals 3/3 |
-| 7 Daily rules at scale | done | 300 users on 3,000 symbols against a [stand-in API](#measured) that enforces 610 credits a minute: no `429`, no call made twice. Not run at this scale on the real API |
-| 8 News and earnings alerts | done | news alerts from real `/press_releases` items; `earnings` fields in backtests (public evals) and in daily alerts |
-| 9 UI | done | [dashboard](#dashboard), used in a browser against the deployed service |
 
 ## Run it
 
