@@ -63,7 +63,7 @@ func serve(ctx context.Context) error {
 	defer stopFeed()
 	if cfg.FeedEnabled {
 		live = feed.New(feed.Options{APIKey: cfg.APIKey, URL: cfg.WSURL, MaxSymbols: cfg.MaxLiveSyms,
-			Workers: cfg.Workers, StallTimeout: cfg.StallTimeout}, index, eng, log)
+			Workers: cfg.Workers, StallTimeout: cfg.StallTimeout, History: md}, index, eng, log)
 		feedDone.Add(1)
 		go func() {
 			defer feedDone.Done()

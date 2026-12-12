@@ -32,16 +32,18 @@ type Options struct {
 	MaxSymbols   int    // Twelve Data's WebSocket symbol limit
 	Workers      int
 	StallTimeout time.Duration
+	History      History // nil: indicators warm up from ticks only
 }
 
 // Feed keeps one WebSocket connection to Twelve Data alive, subscribes to the
 // symbols that rules need and passes their prices to the engine.
 type Feed struct {
-	opt   Options
-	rules *rule.Index
-	eng   *engine.Engine
-	log   *slog.Logger
-	disp  *dispatcher
+	opt     Options
+	rules   *rule.Index
+	eng     *engine.Engine
+	log     *slog.Logger
+	disp    *dispatcher
+	history History
 
 	mu      sync.RWMutex
 	subs    map[string]time.Time // subscribed symbol -> idle since (zero: in use)
@@ -54,18 +56,27 @@ type Feed struct {
 	sessions atomic.Int64
 	stalls   atomic.Int64
 	sdkDrops atomic.Int64
+	warmed   atomic.Int64
 }
 
 // New returns a feed. Call Run to start it.
 func New(opt Options, rules *rule.Index, eng *engine.Engine, log *slog.Logger) *Feed {
 	return &Feed{opt: opt, rules: rules, eng: eng, log: log,
 		subs: map[string]time.Time{}, refused: map[string]bool{},
-		disp: newDispatcher(eng, opt.Workers)}
+		disp: newDispatcher(eng, opt.Workers), history: opt.History}
 }
 
 // Run connects and reconnects until ctx is cancelled.
 func (f *Feed) Run(ctx context.Context) {
 	defer f.disp.stop()
+	if f.history != nil {
+		warmed := make(chan struct{})
+		go func() {
+			defer close(warmed)
+			f.warmUp(ctx)
+		}()
+		defer func() { <-warmed }()
+	}
 	fails := 0
 	for ctx.Err() == nil {
 		started := time.Now()
@@ -310,5 +321,6 @@ func (f *Feed) Stats() map[string]any {
 		"prices": f.prices.Load(), "seconds_since_data": age,
 		"sessions": f.sessions.Load(), "stall_rebuilds": f.stalls.Load(),
 		"queue_depth": f.disp.depth(), "queue_dropped": f.disp.Dropped.Load(), "sdk_dropped": f.sdkDrops.Load(),
+		"histories_loaded": f.warmed.Load(),
 	}
 }

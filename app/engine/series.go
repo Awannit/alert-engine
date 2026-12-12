@@ -24,6 +24,13 @@ type series struct {
 	openClose float64
 	closedNow bool // a candle closed on the tick being processed
 	inds      map[string]*indicator
+
+	// Live symbols only: history merged from the API (see history.go).
+	offset int64 // candle grid offset from the epoch, e.g. 30 min for US stock hours
+	first  int64 // start of the first candle built from ticks, if started
+	warm   bool  // history has been merged
+	epoch  int   // rises on every reset, so a stale download is discarded
+	begun  bool  // first is set
 }
 
 func newSeries(interval string, maxKeep int) *series {
@@ -31,11 +38,12 @@ func newSeries(interval string, maxKeep int) *series {
 }
 
 func (s *series) bucket(ts int64) int64 {
-	b := ts / s.dur * s.dur
-	if ts < 0 && ts%s.dur != 0 {
+	d := ts - s.offset
+	b := d / s.dur * s.dur
+	if d < 0 && d%s.dur != 0 {
 		b -= s.dur
 	}
-	return b
+	return b + s.offset
 }
 
 // add feeds one tick. It reports the candle that closed, if any.
@@ -44,6 +52,9 @@ func (s *series) add(ts int64, price float64) (start int64, closePrice float64, 
 	b := s.bucket(ts)
 	if !s.open {
 		s.open, s.openStart, s.openClose = true, b, price
+		if !s.begun {
+			s.begun, s.first = true, b
+		}
 		return 0, 0, false
 	}
 	if b > s.openStart {

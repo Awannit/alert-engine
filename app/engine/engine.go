@@ -198,6 +198,9 @@ func (b *batch) write(tx *store.Tx) error {
 func (e *Engine) apply(st *symbolState, t Tick, rules []*rule.Rule, b *batch) {
 	if t.Gap {
 		st.prevValid = false
+		for _, s := range st.series {
+			s.reset() // candles are missing: rebuild from the API
+		}
 	}
 	for _, s := range st.series {
 		if start, c, closed := s.add(t.TS, t.Price); closed && st.eval {
