@@ -132,7 +132,7 @@ func (s *Service) Latest(ctx context.Context, r *rule.Rule, symbol string) (Poin
 	if err != nil {
 		return Point{}, err
 	}
-	src, err := s.load(ctx, symbol, latestDays+2, inds, fields)
+	src, err := s.load(ctx, symbol, latestDays+2, inds, fields, true)
 	if err != nil || len(src.candles) == 0 {
 		return Point{}, err
 	}
@@ -141,30 +141,37 @@ func (s *Service) Latest(ctx context.Context, r *rule.Rule, symbol string) (Poin
 	return Point{Date: src.candles[src.day].Date, Truth: t, Values: rule.ValuesJSON(r.Cond, src)}, nil
 }
 
-// load fetches one symbol's closes, indicators and fields.
+// load fetches one symbol's closes, indicators and fields. With keep false it
+// only fills the cache: each piece is dropped as soon as it arrives.
 func (s *Service) load(ctx context.Context, sym string, need int,
-	inds []*rule.Indicator, fields []string) (*daySource, error) {
+	inds []*rule.Indicator, fields []string, keep bool) (*daySource, error) {
 	src := &daySource{inds: make(map[string]map[string]float64, len(inds)), fields: make(map[string]rule.Value, len(fields))}
 	var mu sync.Mutex
 	err := parallel(ctx, len(inds)+len(fields)+1, func(ctx context.Context, i int) error {
 		switch {
 		case i == 0:
 			c, err := s.md.DailyCloses(ctx, sym, need)
-			src.candles = c
+			if keep {
+				src.candles = c
+			}
 			return err
 		case i <= len(inds):
 			ind := inds[i-1]
 			v, err := s.md.DailyIndicator(ctx, ind, sym, need)
-			mu.Lock()
-			src.inds[ind.Key] = v
-			mu.Unlock()
+			if keep {
+				mu.Lock()
+				src.inds[ind.Key] = v
+				mu.Unlock()
+			}
 			return err
 		default:
 			f := fields[i-1-len(inds)]
 			v, err := s.md.Field(ctx, sym, f)
-			mu.Lock()
-			src.fields[f] = v
-			mu.Unlock()
+			if keep {
+				mu.Lock()
+				src.fields[f] = v
+				mu.Unlock()
+			}
 			return err
 		}
 	})
@@ -181,7 +188,7 @@ func (s *Service) symbol(ctx context.Context, cond *rule.Condition, sym string, 
 	need := days + 2
 	// Download first, holding no shared place: this can wait minutes for
 	// credits, and a backtest whose data is cached must not wait behind it.
-	if _, err := s.load(ctx, sym, need, inds, fields); err != nil {
+	if _, err := s.load(ctx, sym, need, inds, fields, false); err != nil {
 		return nil, err
 	}
 	select {
@@ -191,7 +198,7 @@ func (s *Service) symbol(ctx context.Context, cond *rule.Condition, sym string, 
 		return nil, ctx.Err()
 	}
 	// Read again, now from the cache. Only this copy is kept for the replay.
-	src, err := s.load(ctx, sym, need, inds, fields)
+	src, err := s.load(ctx, sym, need, inds, fields, true)
 	if err != nil {
 		return nil, err
 	}
