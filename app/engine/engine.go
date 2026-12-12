@@ -164,20 +164,20 @@ func (e *Engine) apply(st *symbolState, t Tick, rules []*rule.Rule, b *batch) {
 			b.candles = append(b.candles, candleRec{st.sym, s.interval, start, c})
 		}
 	}
-	x := &evalCtx{st: st, prevOK: st.prevValid && st.hasTick, prevPrice: st.price, fields: e.fields}
+	x := &tickSource{st: st, prevOK: st.prevValid && st.hasTick, prevPrice: st.price, fields: e.fields}
 	st.hasTick, st.lastTS, st.price = true, t.TS, t.Price
 	for _, r := range rules {
-		res := x.eval(r.Cond)
-		if res == unknownT {
+		res := rule.Evaluate(r.Cond, x)
+		if res == rule.Unknown {
 			continue // unknown never changes state
 		}
 		p := st.pair(r.ID)
 		switch {
-		case res == trueT && p.state != pairTrue:
+		case res == rule.True && p.state != pairTrue:
 			p.state = pairTrue
 			p.fires++
-			b.alerts = append(b.alerts, alertRec{r.ID, st.sym, p.fires, t.TS, x.values(r.Cond)})
-		case res == falseT && p.state != pairFalse:
+			b.alerts = append(b.alerts, alertRec{r.ID, st.sym, p.fires, t.TS, rule.ValuesJSON(r.Cond, x)})
+		case res == rule.False && p.state != pairFalse:
 			p.state = pairFalse
 		default:
 			continue

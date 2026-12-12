@@ -86,15 +86,15 @@ func (s *series) indicator(ind *rule.Indicator) *indicator {
 type indicator struct {
 	c         calc
 	out       int
-	cur, prev val
+	cur, prev rule.Value
 }
 
 func (x *indicator) feed(c float64) {
 	x.prev = x.cur
 	x.c.add(c)
 	v, ok := x.c.value(x.out)
-	x.cur = val{v: v}
+	x.cur = rule.Value{V: v}
 	if ok {
-		x.cur.st = known
+		x.cur.S = rule.Known
 	}
 }

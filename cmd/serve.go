@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/Awannit/alert-engine/app/alert"
+	"github.com/Awannit/alert-engine/app/backtest"
 	"github.com/Awannit/alert-engine/app/config"
 	"github.com/Awannit/alert-engine/app/engine"
+	"github.com/Awannit/alert-engine/app/marketdata"
 	"github.com/Awannit/alert-engine/app/rule"
 	"github.com/Awannit/alert-engine/app/server"
 	"github.com/Awannit/alert-engine/app/store"
@@ -50,6 +52,8 @@ func serve(ctx context.Context) error {
 		return err
 	}
 	eng := engine.New(db, index, nil, log)
+	md := marketdata.NewClient(cfg.RESTBaseURL, cfg.APIKey, marketdata.NewLimiter(cfg.CreditsPerMin))
+	bt := backtest.NewService(md, 8)
 
 	metrics := func() any {
 		return gin.H{
@@ -57,12 +61,15 @@ func serve(ctx context.Context) error {
 			"ticks_applied": eng.Ticks.Load(), "alerts_fired": eng.AlertsFired.Load(),
 			"old_ticks_dropped": eng.OldDropped.Load(), "commit_failures": eng.CommitFails.Load(),
 			"tick_batch_latency": eng.Process.Summary(), "db_commit": db.Commit.Summary(), "db_write_wait": db.Wait.Summary(),
+			"rest_requests": md.Requests.Load(), "rest_cache_hits": md.CacheHits.Load(),
+			"rest_429": md.RateLimited.Load(), "rest_credits_this_minute": md.Limiter().Used(),
 		}
 	}
 	router := server.New(log, metrics,
 		rule.NewController(rules, log),
 		alert.NewController(alert.NewRepository(db), log),
 		engine.NewController(eng, log),
+		backtest.NewController(bt, rules, log),
 	)
 	srv := &http.Server{
 		Addr: cfg.Addr, Handler: router,

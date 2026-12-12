@@ -1,0 +1,920 @@
+{
+  "generated": "2026-12-12",
+  "daily_window": {
+    "stocks_etfs": "2026-10-30..2026-12-11 (30 US trading days)",
+    "crypto_forex": "2026-11-12..2026-12-11 (30 daily candles, every calendar day)",
+    "rule": "closed candles only; a trading day is a day with a daily candle from the API for that symbol"
+  },
+  "valid_until": "2026-12-13T00:00:00Z",
+  "valid_note": "crypto and forex windows shift at 00:00 UTC on Dec 13; stock windows on Dec 14",
+  "validation": [
+    {
+      "id": "V01",
+      "description": "Unsupported interval returns 400",
+      "expect_status": 400,
+      "body": {
+        "name": "bad interval",
+        "symbols": [
+          "EUR/USD"
+        ],
+        "condition": {
+          "left": {
+            "indicator": {
+              "name": "rsi",
+              "interval": "13min",
+              "time_period": 14
+            }
+          },
+          "op": "lt",
+          "right": {
+            "value": 30
+          }
+        }
+      }
+    },
+    {
+      "id": "V02",
+      "description": "Unknown operator returns 400",
+      "expect_status": 400,
+      "body": {
+        "name": "bad op",
+        "symbols": [
+          "EUR/USD"
+        ],
+        "condition": {
+          "left": {
+            "price": {}
+          },
+          "op": "between",
+          "right": {
+            "value": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "V03",
+      "description": "Unknown operand returns 400",
+      "expect_status": 400,
+      "body": {
+        "name": "bad operand",
+        "symbols": [
+          "EUR/USD"
+        ],
+        "condition": {
+          "left": {
+            "vibes": {}
+          },
+          "op": "gt",
+          "right": {
+            "value": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "V04",
+      "description": "Missing right side returns 400",
+      "expect_status": 400,
+      "body": {
+        "name": "no right",
+        "symbols": [
+          "EUR/USD"
+        ],
+        "condition": {
+          "left": {
+            "price": {}
+          },
+          "op": "gt"
+        }
+      }
+    },
+    {
+      "id": "V05",
+      "description": "Empty symbols returns 400",
+      "expect_status": 400,
+      "body": {
+        "name": "no symbols",
+        "symbols": [],
+        "condition": {
+          "left": {
+            "price": {}
+          },
+          "op": "gt",
+          "right": {
+            "value": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "V06",
+      "description": "Malformed JSON returns 400",
+      "expect_status": 400,
+      "raw_body": "{\"name\": "
+    },
+    {
+      "id": "V07",
+      "description": "Valid daily rule is accepted",
+      "expect_status": 201,
+      "body": {
+        "name": "ok daily",
+        "symbols": [
+          "AAPL"
+        ],
+        "condition": {
+          "left": {
+            "indicator": {
+              "name": "rsi",
+              "interval": "1day",
+              "time_period": 14
+            }
+          },
+          "op": "lt",
+          "right": {
+            "value": 30
+          }
+        }
+      }
+    },
+    {
+      "id": "V08",
+      "description": "Valid stream rule is accepted",
+      "expect_status": 201,
+      "body": {
+        "name": "ok stream",
+        "symbols": [
+          "EUR/USD"
+        ],
+        "condition": {
+          "left": {
+            "price": {}
+          },
+          "op": "crosses_above",
+          "right": {
+            "value": 1.085
+          }
+        }
+      }
+    }
+  ],
+  "daily": [
+    {
+      "id": "D01",
+      "description": "Price crosses above a constant",
+      "rule": {
+        "name": "D01 Price crosses above a constant",
+        "symbols": [
+          "AAPL"
+        ],
+        "condition": {
+          "left": {
+            "price": {}
+          },
+          "op": "crosses_above",
+          "right": {
+            "value": 355
+          }
+        }
+      },
+      "days": 30,
+      "expected": [
+        {
+          "symbol": "AAPL",
+          "date": "2026-11-11"
+        },
+        {
+          "symbol": "AAPL",
+          "date": "2026-11-13"
+        },
+        {
+          "symbol": "AAPL",
+          "date": "2026-11-25"
+        }
+      ]
+    },
+    {
+      "id": "D02",
+      "description": "Price crosses below a constant",
+      "rule": {
+        "name": "D02 Price crosses below a constant",
+        "symbols": [
+          "MSFT"
+        ],
+        "condition": {
+          "left": {
+            "price": {}
+          },
+          "op": "crosses_below",
+          "right": {
+            "value": 460
+          }
+        }
+      },
+      "days": 30,
+      "expected": [
+        {
+          "symbol": "MSFT",
+          "date": "2026-12-04"
+        },
+        {
+          "symbol": "MSFT",
+          "date": "2026-12-09"
+        }
+      ]
+    },
+    {
+      "id": "D03",
+      "description": "Indicator below a constant, re-arms after going false",
+      "rule": {
+        "name": "D03 Indicator below a constant, re-arms after going false",
+        "symbols": [
+          "SPY"
+        ],
+        "condition": {
+          "left": {
+            "indicator": {
+              "name": "rsi",
+              "interval": "1day",
+              "time_period": 14
+            }
+          },
+          "op": "lt",
+          "right": {
+            "value": 35
+          }
+        }
+      },
+      "days": 30,
+      "expected": [
+        {
+          "symbol": "SPY",
+          "date": "2026-11-05"
+        },
+        {
+          "symbol": "SPY",
+          "date": "2026-11-19"
+        }
+      ]
+    },
+    {
+      "id": "D04",
+      "description": "Price crosses above an indicator",
+      "rule": {
+        "name": "D04 Price crosses above an indicator",
+        "symbols": [
+          "AAPL"
+        ],
+        "condition": {
+          "left": {
+            "price": {}
+          },
+          "op": "crosses_above",
+          "right": {
+            "indicator": {
+              "name": "sma",
+              "interval": "1day",
+              "time_period": 20
+            }
+          }
+        }
+      },
+      "days": 30,
+      "expected": [
+        {
+          "symbol": "AAPL",
+          "date": "2026-11-04"
+        },
+        {
+          "symbol": "AAPL",
+          "date": "2026-11-09"
+        },
+        {
+          "symbol": "AAPL",
+          "date": "2026-11-23"
+        },
+        {
+          "symbol": "AAPL",
+          "date": "2026-12-08"
+        }
+      ]
+    },
+    {
+      "id": "D05",
+      "description": "all: RSI low AND price below a level",
+      "rule": {
+        "name": "D05 all: RSI low AND price below a level",
+        "symbols": [
+          "MSFT"
+        ],
+        "condition": {
+          "all": [
+            {
+              "left": {
+                "indicator": {
+                  "name": "rsi",
+                  "interval": "1day",
+                  "time_period": 14
+                }
+              },
+              "op": "lt",
+              "right": {
+                "value": 35
+              }
+            },
+            {
+              "left": {
+                "price": {}
+              },
+              "op": "lt",
+              "right": {
+                "value": 480
+              }
+            }
+          ]
+        }
+      },
+      "days": 30,
+      "expected": [
+        {
+          "symbol": "MSFT",
+          "date": "2026-12-01"
+        },
+        {
+          "symbol": "MSFT",
+          "date": "2026-12-10"
+        }
+      ]
+    },
+    {
+      "id": "D06",
+      "description": "any: price below a level OR RSI very low",
+      "rule": {
+        "name": "D06 any: price below a level OR RSI very low",
+        "symbols": [
+          "SPY"
+        ],
+        "condition": {
+          "any": [
+            {
+              "left": {
+                "price": {}
+              },
+              "op": "lt",
+              "right": {
+                "value": 700
+              }
+            },
+            {
+              "left": {
+                "indicator": {
+                  "name": "rsi",
+                  "interval": "1day",
+                  "time_period": 14
+                }
+              },
+              "op": "lt",
+              "right": {
+                "value": 30
+              }
+            }
+          ]
+        }
+      },
+      "days": 30,
+      "expected": [
+        {
+          "symbol": "SPY",
+          "date": "2026-11-20"
+        }
+      ]
+    },
+    {
+      "id": "D07",
+      "description": "One rule, several symbols",
+      "rule": {
+        "name": "D07 One rule, several symbols",
+        "symbols": [
+          "AAPL",
+          "MSFT",
+          "SPY"
+        ],
+        "condition": {
+          "left": {
+            "price": {}
+          },
+          "op": "crosses_below",
+          "right": {
+            "indicator": {
+              "name": "sma",
+              "interval": "1day",
+              "time_period": 20
+            }
+          }
+        }
+      },
+      "days": 30,
+      "expected": [
+        {
+          "symbol": "AAPL",
+          "date": "2026-11-02"
+        },
+        {
+          "symbol": "AAPL",
+          "date": "2026-11-06"
+        },
+        {
+          "symbol": "AAPL",
+          "date": "2026-11-20"
+        },
+        {
+          "symbol": "AAPL",
+          "date": "2026-12-02"
+        },
+        {
+          "symbol": "AAPL",
+          "date": "2026-12-10"
+        },
+        {
+          "symbol": "MSFT",
+          "date": "2026-11-06"
+        },
+        {
+          "symbol": "MSFT",
+          "date": "2026-11-11"
+        },
+        {
+          "symbol": "SPY",
+          "date": "2026-12-04"
+        }
+      ]
+    },
+    {
+      "id": "D08",
+      "description": "Nested any inside all",
+      "rule": {
+        "name": "D08 Nested any inside all",
+        "symbols": [
+          "AAPL"
+        ],
+        "condition": {
+          "all": [
+            {
+              "any": [
+                {
+                  "left": {
+                    "indicator": {
+                      "name": "rsi",
+                      "interval": "1day",
+                      "time_period": 14
+                    }
+                  },
+                  "op": "gt",
+                  "right": {
+                    "value": 58
+                  }
+                },
+                {
+                  "left": {
+                    "price": {}
+                  },
+                  "op": "gt",
+                  "right": {
+                    "value": 356
+                  }
+                }
+              ]
+            },
+            {
+              "left": {
+                "price": {}
+              },
+              "op": "gt",
+              "right": {
+                "indicator": {
+                  "name": "sma",
+                  "interval": "1day",
+                  "time_period": 20
+                }
+              }
+            }
+          ]
+        }
+      },
+      "days": 30,
+      "expected": [
+        {
+          "symbol": "AAPL",
+          "date": "2026-11-11"
+        },
+        {
+          "symbol": "AAPL",
+          "date": "2026-11-27"
+        }
+      ]
+    },
+    {
+      "id": "D09",
+      "description": "Never fires",
+      "rule": {
+        "name": "D09 Never fires",
+        "symbols": [
+          "AAPL"
+        ],
+        "condition": {
+          "left": {
+            "price": {}
+          },
+          "op": "gt",
+          "right": {
+            "value": 1000
+          }
+        }
+      },
+      "days": 30,
+      "expected": []
+    },
+    {
+      "id": "D10",
+      "description": "Crypto: price crosses below a constant",
+      "rule": {
+        "name": "D10 Crypto: price crosses below a constant",
+        "symbols": [
+          "BTC/USD"
+        ],
+        "condition": {
+          "left": {
+            "price": {}
+          },
+          "op": "crosses_below",
+          "right": {
+            "value": 50000
+          }
+        }
+      },
+      "days": 30,
+      "expected": [
+        {
+          "symbol": "BTC/USD",
+          "date": "2026-12-04"
+        },
+        {
+          "symbol": "BTC/USD",
+          "date": "2026-12-10"
+        }
+      ]
+    },
+    {
+      "id": "D11",
+      "description": "Crypto: RSI below a constant, re-arms",
+      "rule": {
+        "name": "D11 Crypto: RSI below a constant, re-arms",
+        "symbols": [
+          "ETH/USD"
+        ],
+        "condition": {
+          "left": {
+            "indicator": {
+              "name": "rsi",
+              "interval": "1day",
+              "time_period": 14
+            }
+          },
+          "op": "lt",
+          "right": {
+            "value": 20
+          }
+        }
+      },
+      "days": 30,
+      "expected": [
+        {
+          "symbol": "ETH/USD",
+          "date": "2026-11-14"
+        },
+        {
+          "symbol": "ETH/USD",
+          "date": "2026-11-20"
+        },
+        {
+          "symbol": "ETH/USD",
+          "date": "2026-12-04"
+        }
+      ]
+    },
+    {
+      "id": "D12",
+      "description": "Forex: price crosses below a constant",
+      "rule": {
+        "name": "D12 Forex: price crosses below a constant",
+        "symbols": [
+          "EUR/USD"
+        ],
+        "condition": {
+          "left": {
+            "price": {}
+          },
+          "op": "crosses_below",
+          "right": {
+            "value": 1.0925
+          }
+        }
+      },
+      "days": 30,
+      "expected": [
+        {
+          "symbol": "EUR/USD",
+          "date": "2026-11-23"
+        },
+        {
+          "symbol": "EUR/USD",
+          "date": "2026-11-30"
+        }
+      ]
+    },
+    {
+      "id": "D13",
+      "description": "Forex: all with RSI and SMA",
+      "rule": {
+        "name": "D13 Forex: all with RSI and SMA",
+        "symbols": [
+          "GBP/USD"
+        ],
+        "condition": {
+          "all": [
+            {
+              "left": {
+                "indicator": {
+                  "name": "rsi",
+                  "interval": "1day",
+                  "time_period": 14
+                }
+              },
+              "op": "lt",
+              "right": {
+                "value": 28
+              }
+            },
+            {
+              "left": {
+                "price": {}
+              },
+              "op": "lt",
+              "right": {
+                "indicator": {
+                  "name": "sma",
+                  "interval": "1day",
+                  "time_period": 20
+                }
+              }
+            }
+          ]
+        }
+      },
+      "days": 30,
+      "expected": [
+        {
+          "symbol": "GBP/USD",
+          "date": "2026-11-23"
+        },
+        {
+          "symbol": "GBP/USD",
+          "date": "2026-12-03"
+        }
+      ]
+    }
+  ],
+  "fundamentals": [
+    {
+      "id": "F01",
+      "description": "Earnings surprise below 5% gates a crossing, per symbol",
+      "rule": {
+        "name": "F01 Earnings surprise below 5% gates a crossing, per symbol",
+        "symbols": [
+          "AAPL",
+          "MSFT"
+        ],
+        "condition": {
+          "all": [
+            {
+              "left": {
+                "field": "earnings.earnings.0.surprise_prc"
+              },
+              "op": "lt",
+              "right": {
+                "value": 5
+              }
+            },
+            {
+              "left": {
+                "price": {}
+              },
+              "op": "crosses_below",
+              "right": {
+                "indicator": {
+                  "name": "sma",
+                  "interval": "1day",
+                  "time_period": 20
+                }
+              }
+            }
+          ]
+        }
+      },
+      "days": 30,
+      "expected": [
+        {
+          "symbol": "MSFT",
+          "date": "2026-11-06"
+        },
+        {
+          "symbol": "MSFT",
+          "date": "2026-11-11"
+        }
+      ]
+    },
+    {
+      "id": "F02",
+      "description": "field compared with field: EPS beat and RSI below 45",
+      "rule": {
+        "name": "F02 field compared with field: EPS beat and RSI below 45",
+        "symbols": [
+          "AAPL"
+        ],
+        "condition": {
+          "all": [
+            {
+              "left": {
+                "field": "earnings.earnings.0.eps_actual"
+              },
+              "op": "gt",
+              "right": {
+                "field": "earnings.earnings.0.eps_estimate"
+              }
+            },
+            {
+              "left": {
+                "indicator": {
+                  "name": "rsi",
+                  "interval": "1day",
+                  "time_period": 14
+                }
+              },
+              "op": "lt",
+              "right": {
+                "value": 45
+              }
+            }
+          ]
+        }
+      },
+      "days": 30,
+      "expected": [
+        {
+          "symbol": "AAPL",
+          "date": "2026-11-03"
+        },
+        {
+          "symbol": "AAPL",
+          "date": "2026-12-10"
+        }
+      ]
+    },
+    {
+      "id": "F03",
+      "description": "Path missing for an ETF: never fires",
+      "rule": {
+        "name": "F03 Path missing for an ETF: never fires",
+        "symbols": [
+          "SPY"
+        ],
+        "condition": {
+          "left": {
+            "field": "earnings.earnings.0.surprise_prc"
+          },
+          "op": "gt",
+          "right": {
+            "value": 0
+          }
+        }
+      },
+      "days": 30,
+      "expected": []
+    }
+  ],
+  "stream": [
+    {
+      "id": "S01",
+      "description": "Always-true rule fires exactly once and never repeats",
+      "rule": {
+        "name": "S01 always true",
+        "symbols": [
+          "BTC/USD"
+        ],
+        "condition": {
+          "left": {
+            "price": {}
+          },
+          "op": "gt",
+          "right": {
+            "value": 0
+          }
+        }
+      },
+      "expected_count": 1
+    },
+    {
+      "id": "S02",
+      "description": "Always-false rule never fires",
+      "rule": {
+        "name": "S02 always false",
+        "symbols": [
+          "BTC/USD"
+        ],
+        "condition": {
+          "left": {
+            "price": {}
+          },
+          "op": "lt",
+          "right": {
+            "value": 0
+          }
+        }
+      },
+      "expected_count": 0
+    },
+    {
+      "id": "S03",
+      "description": "crosses_above never fires without an actual crossing (no previous tick is not a crossing)",
+      "rule": {
+        "name": "S03 no crossing",
+        "symbols": [
+          "BTC/USD"
+        ],
+        "condition": {
+          "left": {
+            "price": {}
+          },
+          "op": "crosses_above",
+          "right": {
+            "value": 0
+          }
+        }
+      },
+      "expected_count": 0
+    },
+    {
+      "id": "S04",
+      "description": "any with one true branch fires once",
+      "rule": {
+        "name": "S04 any",
+        "symbols": [
+          "ETH/USD"
+        ],
+        "condition": {
+          "any": [
+            {
+              "left": {
+                "price": {}
+              },
+              "op": "gt",
+              "right": {
+                "value": 0
+              }
+            },
+            {
+              "left": {
+                "price": {}
+              },
+              "op": "lt",
+              "right": {
+                "value": 0
+              }
+            }
+          ]
+        }
+      },
+      "expected_count": 1
+    },
+    {
+      "id": "S05",
+      "description": "Forex symbol on the stream",
+      "rule": {
+        "name": "S05 forex",
+        "symbols": [
+          "EUR/USD"
+        ],
+        "condition": {
+          "left": {
+            "price": {}
+          },
+          "op": "gt",
+          "right": {
+            "value": 0
+          }
+        }
+      },
+      "expected_count": 1
+    }
+  ]
+}
