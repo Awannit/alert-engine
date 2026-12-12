@@ -1,24 +1,51 @@
 {
- "openapi": "3.0.3",
+ "openapi": "3.1.0",
  "info": {
   "title": "alert-engine",
   "version": "1.0.0",
-  "description": "Market alert engine on Twelve Data. A rule fires when its condition becomes true, and again only after it has been false. A rule with a 1day indicator or a field is a daily rule (use backtest); every other rule runs on ticks. Mixing 1min/5min/1h indicators with 1day indicators or fields is rejected with 400. An indicator crossing is true only on the tick that closes its candle. Until an indicator has enough candles, every comparison with it is false. A live symbol first downloads its candle history: until then its indicator rules are pending (not evaluated), while price rules run at once."
+  "description": "Market alert engine on Twelve Data.\n\n**No authentication.** Every endpoint is public: no key, token or header is needed beyond `Content-Type: application/json`. Anyone who knows a user_id can read and change that user's rules.\n\n**Firing.** A rule fires for a symbol when its condition becomes true, and again only after it has been false. Each firing is one alert, also across restarts.\n\n**Stream and daily rules.** A rule with a `1day` indicator or a `field` is a daily rule: it produces results through `backtest` only. Every other rule is checked on each tick. Mixing 1min/5min/1h indicators with 1day indicators or fields is a 400.\n\n**Indicators.** Computed on closed candles. A crossing between indicators or constants is true only on the tick that closes the candle. Until an indicator has enough candles every comparison with it is false. A live symbol first downloads candle history: until then its indicator rules are pending, while price rules run at once.\n\n**Timestamps.** RFC 3339 in UTC. `triggered_at` is the tick's timestamp for EVAL: symbols and the arrival time of the price for live symbols (the feed only names the market minute). `detected_at` is when the engine decided."
  },
+ "servers": [
+  {
+   "url": "/",
+   "description": "This server"
+  }
+ ],
+ "security": [],
+ "tags": [
+  {
+   "name": "Rules"
+  },
+  {
+   "name": "Alerts"
+  },
+  {
+   "name": "Evaluation"
+  },
+  {
+   "name": "Operations"
+  }
+ ],
  "paths": {
   "/users/{user_id}/rules": {
+   "parameters": [
+    {
+     "name": "user_id",
+     "in": "path",
+     "required": true,
+     "description": "Any string without a slash. There is no sign-up and no authentication: whoever knows a user_id can read and change its rules.",
+     "schema": {
+      "type": "string"
+     },
+     "example": "demo"
+    }
+   ],
    "post": {
-    "summary": "Create a rule",
-    "parameters": [
-     {
-      "name": "user_id",
-      "in": "path",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+    "tags": [
+     "Rules"
     ],
+    "operationId": "createRule",
+    "summary": "Create a rule",
     "requestBody": {
      "required": true,
      "content": {
@@ -27,41 +54,107 @@
         "$ref": "#/components/schemas/RuleInput"
        },
        "examples": {
-        "stream": {
+        "price_crossing": {
+         "summary": "Price crossing a level (works with /eval/ticks)",
          "value": {
-          "name": "EUR/USD above 1.085 with low RSI",
+          "name": "Above 100",
           "symbols": [
-           "EUR/USD"
+           "EVAL:DEMO"
           ],
           "condition": {
-           "all": [
+           "left": {
+            "price": {}
+           },
+           "op": "crosses_above",
+           "right": {
+            "value": 100
+           }
+          }
+         }
+        },
+        "nested": {
+         "summary": "Nested any/all over live indicators",
+         "value": {
+          "name": "Breakout or momentum turn",
+          "symbols": [
+           "BTC/USD",
+           "ETH/USD"
+          ],
+          "condition": {
+           "any": [
             {
-             "left": {
-              "price": {}
-             },
-             "op": "crosses_above",
-             "right": {
-              "value": 1.085
-             }
+             "all": [
+              {
+               "left": {
+                "price": {}
+               },
+               "op": "crosses_above",
+               "right": {
+                "indicator": {
+                 "name": "ema",
+                 "interval": "5min",
+                 "time_period": 20
+                }
+               }
+              },
+              {
+               "left": {
+                "indicator": {
+                 "name": "rsi",
+                 "interval": "1h",
+                 "time_period": 14
+                }
+               },
+               "op": "lt",
+               "right": {
+                "value": 70
+               }
+              }
+             ]
             },
             {
              "left": {
               "indicator": {
-               "name": "rsi",
-               "interval": "5min",
-               "time_period": 14
+               "name": "macd",
+               "interval": "1min",
+               "output": "macd_hist"
               }
              },
-             "op": "lt",
+             "op": "crosses_above",
              "right": {
-              "value": 40
+              "value": 0
              }
             }
            ]
           }
          }
         },
+        "bollinger": {
+         "summary": "Price under the lower Bollinger band",
+         "value": {
+          "name": "Under the band",
+          "symbols": [
+           "EUR/USD"
+          ],
+          "condition": {
+           "left": {
+            "price": {}
+           },
+           "op": "lt",
+           "right": {
+            "indicator": {
+             "name": "bbands",
+             "interval": "1min",
+             "time_period": 20,
+             "sd": 2,
+             "output": "lower_band"
+            }
+           }
+          }
+         }
+        },
         "daily": {
+         "summary": "Daily rule (backtest)",
          "value": {
           "name": "AAPL crosses above its SMA",
           "symbols": [
@@ -81,6 +174,41 @@
            }
           }
          }
+        },
+        "fundamentals": {
+         "summary": "Daily rule with fundamentals (backtest)",
+         "value": {
+          "name": "Cheap and not overbought",
+          "symbols": [
+           "AAPL",
+           "MSFT"
+          ],
+          "condition": {
+           "all": [
+            {
+             "left": {
+              "field": "statistics.valuations_metrics.trailing_pe"
+             },
+             "op": "lt",
+             "right": {
+              "value": 40
+             }
+            },
+            {
+             "left": {
+              "indicator": {
+               "name": "rsi",
+               "interval": "1day"
+              }
+             },
+             "op": "lt",
+             "right": {
+              "value": 60
+             }
+            }
+           ]
+          }
+         }
         }
        }
       }
@@ -92,22 +220,36 @@
       "content": {
        "application/json": {
         "schema": {
-         "type": "object",
-         "properties": {
-          "rule_id": {
-           "type": "string"
-          }
-         }
+         "$ref": "#/components/schemas/Created"
+        },
+        "example": {
+         "rule_id": "1"
         }
        }
       }
      },
      "400": {
-      "description": "The message says which field to fix",
+      "description": "The message names the field to fix. Also returned when the rule would need more than 500 live symbols, or the body is over 1 MiB.",
       "content": {
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "error": "condition.all[1].op: unknown operator \"above\": use gt, gte, lt, lte, crosses_above or crosses_below"
+        }
+       }
+      }
+     },
+     "500": {
+      "description": "Storage error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "error": "could not save the rule"
         }
        }
       }
@@ -115,32 +257,38 @@
     }
    },
    "get": {
-    "summary": "List the user's rules",
-    "parameters": [
-     {
-      "name": "user_id",
-      "in": "path",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+    "tags": [
+     "Rules"
     ],
+    "operationId": "listRules",
+    "summary": "List the user's rules, oldest first",
     "responses": {
      "200": {
-      "description": "Rules",
+      "description": "Rules. An unknown user has none.",
       "content": {
        "application/json": {
         "schema": {
-         "type": "object",
-         "properties": {
-          "rules": {
-           "type": "array",
-           "items": {
-            "$ref": "#/components/schemas/Rule"
+         "$ref": "#/components/schemas/RuleList"
+        },
+        "example": {
+         "rules": [
+          {
+           "rule_id": "1",
+           "name": "Above 100",
+           "symbols": [
+            "EVAL:DEMO"
+           ],
+           "condition": {
+            "left": {
+             "price": {}
+            },
+            "op": "crosses_above",
+            "right": {
+             "value": 100
+            }
            }
           }
-         }
+         ]
         }
        }
       }
@@ -149,90 +297,61 @@
    }
   },
   "/users/{user_id}/rules/{rule_id}": {
-   "delete": {
-    "summary": "Delete a rule; no alerts are created after the reply",
-    "parameters": [
-     {
-      "name": "user_id",
-      "in": "path",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
+   "parameters": [
+    {
+     "name": "user_id",
+     "in": "path",
+     "required": true,
+     "description": "Any string without a slash. There is no sign-up and no authentication: whoever knows a user_id can read and change its rules.",
+     "schema": {
+      "type": "string"
      },
-     {
-      "name": "rule_id",
-      "in": "path",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     "example": "demo"
+    },
+    {
+     "name": "rule_id",
+     "in": "path",
+     "required": true,
+     "description": "The id returned when the rule was created.",
+     "schema": {
+      "type": "string"
+     },
+     "example": "1"
+    }
+   ],
+   "delete": {
+    "tags": [
+     "Rules"
     ],
+    "operationId": "deleteRule",
+    "summary": "Delete a rule",
+    "description": "No alert is created for the rule after the reply. Its past alerts stay.",
     "responses": {
      "204": {
       "description": "Deleted"
      },
      "404": {
-      "description": "Unknown rule",
+      "description": "Unknown rule, or another user's",
       "content": {
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Error"
-        }
-       }
-      }
-     }
-    }
-   }
-  },
-  "/users/{user_id}/alerts": {
-   "get": {
-    "summary": "List alerts, oldest first",
-    "parameters": [
-     {
-      "name": "user_id",
-      "in": "path",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "name": "since",
-      "in": "query",
-      "schema": {
-       "type": "string",
-       "format": "date-time"
-      },
-      "description": "Only alerts with detected_at >= since (inclusive)."
-     }
-    ],
-    "responses": {
-     "200": {
-      "description": "Alerts",
-      "content": {
-       "application/json": {
-        "schema": {
-         "type": "object",
-         "properties": {
-          "alerts": {
-           "type": "array",
-           "items": {
-            "$ref": "#/components/schemas/Alert"
-           }
-          }
-         }
+        },
+        "example": {
+         "error": "rule not found"
         }
        }
       }
      },
-     "400": {
-      "description": "Bad since",
+     "500": {
+      "description": "Storage error",
       "content": {
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "error": "could not delete the rule"
         }
        }
       }
@@ -241,25 +360,36 @@
    }
   },
   "/users/{user_id}/rules/{rule_id}/backtest": {
+   "parameters": [
+    {
+     "name": "user_id",
+     "in": "path",
+     "required": true,
+     "description": "Any string without a slash. There is no sign-up and no authentication: whoever knows a user_id can read and change its rules.",
+     "schema": {
+      "type": "string"
+     },
+     "example": "demo"
+    },
+    {
+     "name": "rule_id",
+     "in": "path",
+     "required": true,
+     "description": "The id returned when the rule was created.",
+     "schema": {
+      "type": "string"
+     },
+     "example": "1"
+    }
+   ],
    "get": {
+    "tags": [
+     "Rules"
+    ],
+    "operationId": "backtest",
     "summary": "What the rule would have fired over the last N trading days",
+    "description": "Daily closed candles only; `price` is the close. A `field` has its current value on every day. The day before the window sets the starting state. Rules using stream intervals cannot be backtested. Costs REST credits, shared by the whole engine.",
     "parameters": [
-     {
-      "name": "user_id",
-      "in": "path",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "name": "rule_id",
-      "in": "path",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
      {
       "name": "days",
       "in": "query",
@@ -273,44 +403,36 @@
     ],
     "responses": {
      "200": {
-      "description": "Alerts",
+      "description": "Alerts, oldest first",
       "content": {
        "application/json": {
         "schema": {
-         "type": "object",
-         "properties": {
-          "alerts": {
-           "type": "array",
-           "items": {
-            "type": "object",
-            "properties": {
-             "symbol": {
-              "type": "string"
-             },
-             "triggered_at": {
-              "type": "string",
-              "format": "date"
-             },
-             "values": {
-              "type": "object",
-              "additionalProperties": {
-               "type": "number"
-              }
-             }
-            }
+         "$ref": "#/components/schemas/BacktestResult"
+        },
+        "example": {
+         "alerts": [
+          {
+           "symbol": "AAPL",
+           "triggered_at": "2026-11-11",
+           "values": {
+            "price": 355.63,
+            "sma(1day,time_period=20)": 348.1
            }
           }
-         }
+         ]
         }
        }
       }
      },
      "400": {
-      "description": "Rule cannot be backtested, or the market data API refused it",
+      "description": "The rule cannot be backtested, or the market data API refused the request (unknown symbol, unknown output)",
       "content": {
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "error": "backtest runs on daily candles: indicator rsi uses interval 5min; use \"1day\" in rules you backtest"
         }
        }
       }
@@ -321,16 +443,107 @@
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "error": "rule not found"
         }
        }
       }
      },
      "502": {
-      "description": "Market data unavailable",
+      "description": "Market data unavailable, for example the credit limit",
       "content": {
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "error": "market data unavailable: Twelve Data unavailable (429): credit limit reached; try again in a minute"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/users/{user_id}/alerts": {
+   "parameters": [
+    {
+     "name": "user_id",
+     "in": "path",
+     "required": true,
+     "description": "Any string without a slash. There is no sign-up and no authentication: whoever knows a user_id can read and change its rules.",
+     "schema": {
+      "type": "string"
+     },
+     "example": "demo"
+    }
+   ],
+   "get": {
+    "tags": [
+     "Alerts"
+    ],
+    "operationId": "listAlerts",
+    "summary": "List alerts, oldest first",
+    "description": "Without `since` the whole history is returned. It is streamed; if reading fails part way the connection is dropped instead of returning a short list.",
+    "parameters": [
+     {
+      "name": "since",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      },
+      "example": "2026-12-12T15:00:00Z",
+      "description": "Only alerts with detected_at at or after this time. RFC 3339; a date, or a time without a zone, is read as UTC. Encode a + as %2B."
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Alerts",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AlertList"
+        },
+        "example": {
+         "alerts": [
+          {
+           "alert_id": "1",
+           "rule_id": "1",
+           "symbol": "EVAL:DEMO",
+           "triggered_at": "2026-12-12T15:00:01.000Z",
+           "detected_at": "2026-12-12T15:00:01.204Z",
+           "values": {
+            "price": 101
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "Bad since",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "error": "since: not an RFC 3339 time like 2026-12-12T15:00:00.120Z"
+        }
+       }
+      }
+     },
+     "500": {
+      "description": "Storage error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "error": "could not read alerts"
         }
        }
       }
@@ -340,31 +553,30 @@
   },
   "/eval/ticks": {
    "post": {
-    "summary": "Feed ticks into the engine. Same code path as the live stream. EVAL: symbols only. All or nothing.",
+    "tags": [
+     "Evaluation"
+    ],
+    "operationId": "evalTicks",
+    "summary": "Feed your own ticks into the engine",
+    "description": "The same code path as the live stream. Only EVAL: symbols, which never subscribe to the stream and get no history download. Their time comes from the tick timestamps: a candle closes when the first tick of a later interval arrives. All or nothing, and the reply is sent only after the alerts are saved. Ticks of a symbol must not go back in time (equal timestamps are applied in order), across requests and restarts.",
     "requestBody": {
      "required": true,
      "content": {
       "application/json": {
        "schema": {
-        "type": "object",
-        "required": [
-         "ticks"
-        ],
-        "properties": {
-         "ticks": {
-          "type": "array",
-          "items": {
-           "$ref": "#/components/schemas/Tick"
-          }
-         }
-        }
+        "$ref": "#/components/schemas/TickRequest"
        },
        "example": {
         "ticks": [
          {
-          "symbol": "EVAL:A",
-          "price": 1.0849,
-          "timestamp": "2026-12-12T15:00:00.120Z"
+          "symbol": "EVAL:DEMO",
+          "price": 99,
+          "timestamp": "2026-12-12T15:00:00.000Z"
+         },
+         {
+          "symbol": "EVAL:DEMO",
+          "price": 101,
+          "timestamp": "2026-12-12T15:00:01.000Z"
          }
         ]
        }
@@ -373,26 +585,40 @@
     },
     "responses": {
      "200": {
-      "description": "All ticks processed and their alerts saved",
+      "description": "Every tick was checked and its alerts saved",
       "content": {
        "application/json": {
         "schema": {
-         "type": "object",
-         "properties": {
-          "accepted": {
-           "type": "integer"
-          }
-         }
+         "$ref": "#/components/schemas/Accepted"
+        },
+        "example": {
+         "accepted": 2
         }
        }
       }
      },
      "400": {
-      "description": "Nothing was applied, e.g. 'ticks[3]: EVAL:A timestamp ... is before the previous tick'",
+      "description": "Nothing was applied. Bad or out-of-order tick, more than 5000 symbols, or a body over 10 MiB.",
       "content": {
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "error": "ticks[1]: EVAL:DEMO timestamp 2026-12-12T15:00:00.000000Z is before the previous tick 2026-12-12T15:00:01.000000Z"
+        }
+       }
+      }
+     },
+     "500": {
+      "description": "Storage error; nothing was applied",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        },
+        "example": {
+         "error": "could not save the ticks; nothing was applied"
         }
        }
       }
@@ -402,20 +628,67 @@
   },
   "/healthz": {
    "get": {
+    "tags": [
+     "Operations"
+    ],
+    "operationId": "health",
     "summary": "Liveness",
     "responses": {
      "200": {
-      "description": "ok"
+      "description": "The process is serving",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Health"
+        },
+        "example": {
+         "status": "ok",
+         "uptime_s": 42
+        }
+       }
+      }
      }
     }
    }
   },
   "/metrics": {
    "get": {
-    "summary": "Counters and latency percentiles",
+    "tags": [
+     "Operations"
+    ],
+    "operationId": "metrics",
+    "summary": "Counters and latency percentiles since start",
     "responses": {
      "200": {
-      "description": "metrics"
+      "description": "Metrics",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Metrics"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/openapi.json": {
+   "get": {
+    "tags": [
+     "Operations"
+    ],
+    "operationId": "openapi",
+    "summary": "This description",
+    "responses": {
+     "200": {
+      "description": "OpenAPI 3.1 document",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
      }
     }
    }
@@ -424,9 +697,10 @@
  "components": {
   "schemas": {
    "Condition": {
-    "description": "all (AND), any (OR) or a comparison, nested to any depth.",
+    "description": "A group (`all` = AND, `any` = OR, at least one member) or one comparison. Nest to any depth up to 64, at most 2000 conditions.",
     "oneOf": [
      {
+      "title": "all (AND)",
       "type": "object",
       "required": [
        "all"
@@ -442,6 +716,7 @@
       }
      },
      {
+      "title": "any (OR)",
       "type": "object",
       "required": [
        "any"
@@ -457,6 +732,7 @@
       }
      },
      {
+      "title": "comparison",
       "type": "object",
       "required": [
        "left",
@@ -468,15 +744,7 @@
         "$ref": "#/components/schemas/Operand"
        },
        "op": {
-        "type": "string",
-        "enum": [
-         "gt",
-         "gte",
-         "lt",
-         "lte",
-         "crosses_above",
-         "crosses_below"
-        ]
+        "$ref": "#/components/schemas/Operator"
        },
        "right": {
         "$ref": "#/components/schemas/Operand"
@@ -488,18 +756,23 @@
    "Operand": {
     "oneOf": [
      {
+      "title": "constant",
       "type": "object",
       "required": [
        "value"
       ],
       "properties": {
        "value": {
-        "type": "number"
+        "type": [
+         "number",
+         "string"
+        ],
+        "description": "A number, or a numeric string."
        }
-      },
-      "description": "A constant."
+      }
      },
      {
+      "title": "price",
       "type": "object",
       "required": [
        "price"
@@ -512,6 +785,7 @@
       "description": "Stream rules: price of the latest tick. Daily rules: close of the latest daily candle."
      },
      {
+      "title": "indicator",
       "type": "object",
       "required": [
        "indicator"
@@ -523,6 +797,7 @@
       }
      },
      {
+      "title": "field",
       "type": "object",
       "required": [
        "field"
@@ -530,10 +805,12 @@
       "properties": {
        "field": {
         "type": "string",
-        "example": "earnings.earnings.0.surprise_prc"
+        "examples": [
+         "earnings.earnings.0.surprise_prc"
+        ]
        }
       },
-      "description": "Fundamentals: endpoint and path in its response; a number is an array index. A path the symbol does not have makes every comparison false."
+      "description": "Fundamentals: endpoint, then the path in its response; a number is an array index, 0 the latest report. A path the symbol does not have makes every comparison false."
      }
     ]
    },
@@ -543,11 +820,14 @@
      "name",
      "interval"
     ],
-    "description": "Stream intervals (1min, 5min, 1h): sma, ema, rsi, macd, bbands, roc. 1day: any Twelve Data indicator with its parameters.",
+    "additionalProperties": true,
+    "description": "On 1min, 5min and 1h: sma and ema (time_period 9), rsi (14), roc (9), macd (fast_period 12, slow_period 26, signal_period 9), bbands (time_period 20, sd 2, SMA only); periods 1 to 1000; series_type only close. On 1day: any Twelve Data indicator, with its parameters passed through.",
     "properties": {
      "name": {
       "type": "string",
-      "example": "rsi"
+      "examples": [
+       "rsi"
+      ]
      },
      "interval": {
       "type": "string",
@@ -575,48 +855,107 @@
      },
      "output": {
       "type": "string",
-      "description": "macd: macd, macd_signal, macd_hist. bbands: upper_band, middle_band, lower_band. Default: the first."
+      "description": "Which line. macd: macd, macd_signal, macd_hist. bbands: upper_band, middle_band, lower_band. Default: the first."
      }
-    },
-    "additionalProperties": true
+    }
+   },
+   "Operator": {
+    "type": "string",
+    "enum": [
+     "gt",
+     "gte",
+     "lt",
+     "lte",
+     "crosses_above",
+     "crosses_below"
+    ],
+    "description": "gt/gte/lt/lte compare current values. crosses_above: previously left <= right, now left > right; crosses_below is the reverse."
    },
    "RuleInput": {
     "type": "object",
-    "required": [
-     "name",
-     "symbols",
-     "condition"
-    ],
     "properties": {
      "name": {
-      "type": "string"
+      "type": "string",
+      "minLength": 1
      },
      "symbols": {
       "type": "array",
-      "items": {
-       "type": "string"
-      },
       "minItems": 1,
-      "maxItems": 1000
+      "maxItems": 1000,
+      "items": {
+       "type": "string",
+       "maxLength": 64
+      },
+      "description": "One symbol per item; upper-cased. EVAL: symbols are fed only by /eval/ticks."
      },
      "condition": {
       "$ref": "#/components/schemas/Condition"
      }
-    }
+    },
+    "additionalProperties": false,
+    "required": [
+     "name",
+     "symbols",
+     "condition"
+    ]
    },
    "Rule": {
-    "allOf": [
-     {
-      "$ref": "#/components/schemas/RuleInput"
+    "type": "object",
+    "properties": {
+     "rule_id": {
+      "type": "string"
      },
-     {
-      "type": "object",
-      "properties": {
-       "rule_id": {
-        "type": "string"
-       }
+     "name": {
+      "type": "string",
+      "minLength": 1
+     },
+     "symbols": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1000,
+      "items": {
+       "type": "string",
+       "maxLength": 64
+      },
+      "description": "One symbol per item; upper-cased. EVAL: symbols are fed only by /eval/ticks."
+     },
+     "condition": {
+      "$ref": "#/components/schemas/Condition"
+     }
+    },
+    "additionalProperties": false,
+    "required": [
+     "rule_id",
+     "name",
+     "symbols",
+     "condition"
+    ]
+   },
+   "RuleList": {
+    "type": "object",
+    "properties": {
+     "rules": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Rule"
       }
      }
+    },
+    "additionalProperties": false,
+    "required": [
+     "rules"
+    ]
+   },
+   "Created": {
+    "type": "object",
+    "properties": {
+     "rule_id": {
+      "type": "string"
+     }
+    },
+    "additionalProperties": false,
+    "required": [
+     "rule_id"
     ]
    },
    "Alert": {
@@ -634,40 +973,340 @@
      "triggered_at": {
       "type": "string",
       "format": "date-time",
-      "description": "EVAL: symbols: the timestamp of the tick that fired. Live symbols: when that tick arrived (the feed only names the market minute)."
+      "description": "RFC 3339, UTC, milliseconds."
      },
      "detected_at": {
       "type": "string",
-      "format": "date-time"
+      "format": "date-time",
+      "description": "RFC 3339, UTC, milliseconds."
      },
      "values": {
       "type": "object",
       "additionalProperties": {
        "type": "number"
+      },
+      "description": "Operand values when it fired, keyed like \"price\" or \"rsi(5min,14)\"."
+     }
+    },
+    "additionalProperties": false,
+    "required": [
+     "alert_id",
+     "rule_id",
+     "symbol",
+     "triggered_at",
+     "detected_at",
+     "values"
+    ]
+   },
+   "AlertList": {
+    "type": "object",
+    "properties": {
+     "alerts": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Alert"
       }
      }
-    }
+    },
+    "additionalProperties": false,
+    "required": [
+     "alerts"
+    ]
+   },
+   "BacktestResult": {
+    "type": "object",
+    "properties": {
+     "alerts": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "symbol": {
+         "type": "string"
+        },
+        "triggered_at": {
+         "type": "string",
+         "format": "date"
+        },
+        "values": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "number"
+         },
+         "description": "Operand values when it fired, keyed like \"price\" or \"rsi(5min,14)\"."
+        }
+       },
+       "additionalProperties": false,
+       "required": [
+        "symbol",
+        "triggered_at",
+        "values"
+       ]
+      }
+     }
+    },
+    "additionalProperties": false,
+    "required": [
+     "alerts"
+    ]
    },
    "Tick": {
     "type": "object",
+    "properties": {
+     "symbol": {
+      "type": "string",
+      "pattern": "^[Ee][Vv][Aa][Ll]:.+",
+      "examples": [
+       "EVAL:DEMO"
+      ]
+     },
+     "price": {
+      "type": [
+       "number",
+       "string"
+      ]
+     },
+     "timestamp": {
+      "type": [
+       "string",
+       "number"
+      ],
+      "description": "RFC 3339, or Unix seconds or milliseconds."
+     }
+    },
+    "additionalProperties": false,
     "required": [
      "symbol",
      "price",
      "timestamp"
-    ],
+    ]
+   },
+   "TickRequest": {
+    "type": "object",
     "properties": {
-     "symbol": {
+     "ticks": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Tick"
+      }
+     }
+    },
+    "additionalProperties": false,
+    "required": [
+     "ticks"
+    ]
+   },
+   "Accepted": {
+    "type": "object",
+    "properties": {
+     "accepted": {
+      "type": "integer"
+     }
+    },
+    "additionalProperties": false,
+    "required": [
+     "accepted"
+    ]
+   },
+   "Health": {
+    "type": "object",
+    "properties": {
+     "status": {
       "type": "string",
-      "example": "EVAL:A"
+      "enum": [
+       "ok"
+      ]
      },
-     "price": {
+     "uptime_s": {
+      "type": "integer"
+     }
+    },
+    "additionalProperties": false,
+    "required": [
+     "status",
+     "uptime_s"
+    ]
+   },
+   "Latency": {
+    "type": "object",
+    "properties": {
+     "count": {
+      "type": "integer"
+     },
+     "p50_ms": {
       "type": "number"
      },
-     "timestamp": {
-      "type": "string",
-      "format": "date-time"
+     "p95_ms": {
+      "type": "number"
+     },
+     "p99_ms": {
+      "type": "number"
+     },
+     "max_ms": {
+      "type": "number"
      }
-    }
+    },
+    "additionalProperties": false,
+    "required": [
+     "count",
+     "p50_ms",
+     "p95_ms",
+     "p99_ms",
+     "max_ms"
+    ]
+   },
+   "Metrics": {
+    "type": "object",
+    "properties": {
+     "uptime_s": {
+      "type": "integer"
+     },
+     "goroutines": {
+      "type": "integer"
+     },
+     "heap_mb": {
+      "type": "number"
+     },
+     "sys_mb": {
+      "type": "number"
+     },
+     "engine": {
+      "type": "object",
+      "properties": {
+       "rules": {
+        "type": "integer"
+       },
+       "symbols_in_memory": {
+        "type": "integer"
+       },
+       "ticks_applied": {
+        "type": "integer"
+       },
+       "ticks_failed": {
+        "type": "integer"
+       },
+       "alerts_fired": {
+        "type": "integer"
+       },
+       "late_corrections": {
+        "type": "integer"
+       },
+       "late_ignored": {
+        "type": "integer"
+       },
+       "commit_failures": {
+        "type": "integer"
+       },
+       "rest_requests": {
+        "type": "integer"
+       },
+       "rest_cache_hits": {
+        "type": "integer"
+       },
+       "rest_429": {
+        "type": "integer"
+       },
+       "rest_credits_this_minute": {
+        "type": "integer"
+       },
+       "detect_latency": {
+        "$ref": "#/components/schemas/Latency"
+       },
+       "tick_batch_latency": {
+        "$ref": "#/components/schemas/Latency"
+       },
+       "db_commit": {
+        "$ref": "#/components/schemas/Latency"
+       },
+       "db_write_wait": {
+        "$ref": "#/components/schemas/Latency"
+       },
+       "feed": {
+        "type": "object",
+        "properties": {
+         "connected": {
+          "type": "boolean"
+         },
+         "subscribed": {
+          "type": "integer"
+         },
+         "refused": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "prices": {
+          "type": "integer"
+         },
+         "seconds_since_data": {
+          "type": "number"
+         },
+         "sessions": {
+          "type": "integer"
+         },
+         "stall_rebuilds": {
+          "type": "integer"
+         },
+         "queue_depth": {
+          "type": "integer"
+         },
+         "queue_dropped": {
+          "type": "integer"
+         },
+         "sdk_dropped": {
+          "type": "integer"
+         },
+         "histories_loaded": {
+          "type": "integer"
+         }
+        },
+        "additionalProperties": false,
+        "required": [
+         "connected",
+         "subscribed",
+         "refused",
+         "prices",
+         "seconds_since_data",
+         "sessions",
+         "stall_rebuilds",
+         "queue_depth",
+         "queue_dropped",
+         "sdk_dropped",
+         "histories_loaded"
+        ],
+        "description": "Present when the live feed is enabled."
+       }
+      },
+      "additionalProperties": false,
+      "required": [
+       "rules",
+       "symbols_in_memory",
+       "ticks_applied",
+       "ticks_failed",
+       "alerts_fired",
+       "late_corrections",
+       "late_ignored",
+       "commit_failures",
+       "rest_requests",
+       "rest_cache_hits",
+       "rest_429",
+       "rest_credits_this_minute",
+       "detect_latency",
+       "tick_batch_latency",
+       "db_commit",
+       "db_write_wait"
+      ]
+     }
+    },
+    "additionalProperties": false,
+    "required": [
+     "uptime_s",
+     "goroutines",
+     "heap_mb",
+     "sys_mb",
+     "engine"
+    ]
    },
    "Error": {
     "type": "object",
@@ -675,7 +1314,12 @@
      "error": {
       "type": "string"
      }
-    }
+    },
+    "additionalProperties": false,
+    "required": [
+     "error"
+    ],
+    "description": "The one error shape. Unknown routes answer 404 and wrong methods 405 in it too."
    }
   }
  }
