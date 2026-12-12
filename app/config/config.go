@@ -29,7 +29,7 @@ type Config struct {
 // Load reads the configuration. It returns an error only for malformed values.
 func Load() (Config, error) {
 	c := Config{
-		Addr:          env("ADDR", ":8080"),
+		Addr:          env("ADDR", ":"+env("PORT", "8080")), // hosts such as Railway set PORT
 		DBPath:        env("DB_PATH", "data/alerts.db"),
 		APIKey:        os.Getenv("TWELVEDATA_API_KEY"),
 		RESTBaseURL:   strings.TrimRight(env("TWELVEDATA_REST_URL", "https://api.twelvedata.com"), "/"),

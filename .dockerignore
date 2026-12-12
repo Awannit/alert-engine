@@ -1,0 +1,10 @@
+.git
+.env*
+*.db*
+*.jsonl
+*.pem
+*.key
+data/
+bin/
+research-planning.md
+*transcripts*/
