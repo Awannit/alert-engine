@@ -101,13 +101,14 @@ function describeOperand(o) {
 
 function describe(c, nested) {
   if (!c) return "…";
+  if (c.news) return "there is a new press release" + (c.news.contains ? ` with “${c.news.contains}” in its title` : "");
   const group = c.all ? [" and ", c.all] : c.any ? [" or ", c.any] : null;
   if (!group) return `${describeOperand(c.left)} ${OPS[String(c.op).toLowerCase()] || c.op} ${describeOperand(c.right)}`;
   const text = group[1].map((sub) => describe(sub, true)).join(group[0]);
   return nested && group[1].length > 1 ? `(${text})` : text;
 }
 
-const operands = (c) => (c.all || c.any ? (c.all || c.any).flatMap(operands) : [c.left, c.right]);
+const operands = (c) => (c.news ? [] : c.all || c.any ? (c.all || c.any).flatMap(operands) : [c.left, c.right]);
 
 // ---- Rule builder ----
 
@@ -168,7 +169,17 @@ function operandJSON(o) {
   return { indicator: ind };
 }
 
+// A news rule is not built from comparisons: it has one optional setting.
+function newsEditor(node) {
+  return h("div", { class: "group" },
+    h("p", { class: "group-head" }, "Alert me on every new press release"),
+    h("label", { class: "line" }, "Only titles containing",
+      input(node.contains, { placeholder: "leave empty for all", spellcheck: "false" }, (v) => { node.contains = v; })),
+    h("p", { class: "add" }, h("button", { type: "button", onclick: () => { builder = all(comparison()); render(); } }, "Use price or indicator conditions instead")));
+}
+
 function conditionJSON(node, root) {
+  if (node.news) return { news: node.contains.trim() ? { contains: node.contains.trim() } : {} };
   if (!node.items) return { left: operandJSON(node.left), op: node.op, right: operandJSON(node.right) };
   if (root && node.items.length === 1) return conditionJSON(node.items[0]);
   return { [node.group]: node.items.map((item) => conditionJSON(item)) };
@@ -185,7 +196,7 @@ function preview() {
 }
 
 function render() {
-  $("builder").replaceChildren(groupEditor(builder, null));
+  $("builder").replaceChildren(builder.news ? newsEditor(builder) : groupEditor(builder, null));
   preview();
 }
 
@@ -207,6 +218,7 @@ const TEMPLATES = [
   ["RSI oversold, 5 min", "RSI oversold", "BTC/USD", () => all(comparison(indicator("rsi", "5min"), "lt", value("30")))],
   ["Breakout above EMA", "Breakout above the EMA", "BTC/USD, ETH/USD", () => all(comparison(operand("price"), "crosses_above", indicator("ema", "5min", { time_period: "20" })), comparison(indicator("rsi", "1h"), "lt", value("70")))],
   ["Daily average cross (backtest)", "Daily cross of the 20-day average", "AAPL", () => all(comparison(operand("price"), "crosses_above", indicator("sma", "1day", { time_period: "20" })))],
+  ["Company news", "New press releases", "NVDA, GOOGL", () => ({ news: true, contains: "" })],
 ];
 
 // ---- Rules ----
@@ -248,12 +260,14 @@ function ruleItem(r) {
   const used = operands(r.condition);
   const daily = used.some((o) => o.field || o.indicator?.interval === "1day");
   const intraday = used.some((o) => o.indicator && o.indicator.interval !== "1day");
-  const canTest = !intraday && r.symbols.some((s) => !s.startsWith("EVAL:"));
+  const news = Boolean(r.condition.news);
+  const canTest = !news && !intraday && r.symbols.some((s) => !s.startsWith("EVAL:"));
+  const kind = news ? "News rule, checked every few minutes" : daily ? "Daily rule, checked after each close" : "Checked on every tick";
   return h("li", { "data-id": r.rule_id },
     h("p", {}, h("strong", {}, r.name), " ", h("span", { class: "muted" }, `rule ${r.rule_id}`)),
     h("p", { class: "sentence small" }, `${r.symbols.join(", ")}: ${describe(r.condition)}.`),
     h("p", { class: "actions" },
-      h("span", { class: "muted" }, daily ? "Daily rule" : "Checked on every tick"),
+      h("span", { class: "muted" }, kind),
       canTest && [test, " last ", days, " days"],
       remove),
     result);
@@ -274,7 +288,19 @@ async function backtest(r, days, out) {
 
 // ---- Alerts ----
 
-const values = (v) => Object.entries(v || {}).map(([k, x]) => h("span", { class: "value" }, `${k} ${num(x)}`));
+const values = (v) => (v?.news_id
+  ? h("span", { class: "value" }, v.title)
+  : Object.entries(v || {}).map(([k, x]) => h("span", { class: "value" }, `${k} ${num(x)}`)));
+
+// What the trigger time means depends on what fired: a tick, a daily candle
+// (stamped at midnight) or a press release.
+function alertTimes(a) {
+  const seen = `detected ${a.detected_at.slice(0, 10)} ${clock(a.detected_at)}`;
+  if (a.values?.news_id) return `Published ${a.triggered_at.slice(0, 10)} ${clock(a.triggered_at)}, ${seen}`;
+  if (a.triggered_at.endsWith("T00:00:00.000Z")) return `Daily candle of ${a.triggered_at.slice(0, 10)}, ${seen}`;
+  const delay = a.symbol.startsWith("EVAL:") ? "" : ` (${Date.parse(a.detected_at) - Date.parse(a.triggered_at)} ms later)`;
+  return `Triggered ${a.triggered_at.slice(0, 10)} ${clock(a.triggered_at)}, detected ${clock(a.detected_at)}${delay}`;
+}
 
 async function loadAlerts(full) {
   const user = state.user;
@@ -307,13 +333,10 @@ function renderAlerts(fresh) {
   }
   const names = new Map(state.rules.map((r) => [r.rule_id, r.name]));
   $("alerts").replaceChildren(...numbered.slice(-100).reverse().map(([a, n]) => {
-    const delay = Date.parse(a.detected_at) - Date.parse(a.triggered_at);
     return h("li", { class: fresh?.has(a.alert_id) ? "fresh" : "" },
       h("p", {}, h("strong", {}, a.symbol), " ", names.get(a.rule_id) || `deleted rule ${a.rule_id}`, h("span", { class: "firing" }, `firing ${n}`)),
       h("p", {}, values(a.values)),
-      h("p", { class: "muted", title: `alert ${a.alert_id}` },
-        `Triggered ${a.triggered_at.slice(0, 10)} ${clock(a.triggered_at)}, detected ${clock(a.detected_at)}`,
-        a.symbol.startsWith("EVAL:") ? "" : ` (${delay} ms later)`));
+      h("p", { class: "muted", title: `alert ${a.alert_id}` }, alertTimes(a)));
   }));
 }
 
@@ -363,6 +386,7 @@ function renderMetrics(health, metrics, e, feed) {
     ["Service", [["Health", health.status], ["Up for", `${health.uptime_s} s`], ["Memory", `${Math.round(metrics.sys_mb)} MB`], ["Goroutines", metrics.goroutines]]],
     ["Live feed", [["Connected", feed.connected === undefined ? "off" : feed.connected ? "yes" : "no"], ["Symbols", feed.subscribed], ["Prices received", feed.prices], ["Ticks dropped", feed.queue_dropped]]],
     ["Evaluation", [["Active rules", e.rules], ["Ticks applied", e.ticks_applied], ["Alerts fired", e.alerts_fired], ["Price to decision, p50 / p99", ms(e.detect_latency)]]],
+    ["Daily and news", [["Rules", e.daily_rules], ["Alerts fired", e.daily_alerts_fired], ["Last pass", `${e.daily_pass_ms} ms`], ["Errors", e.daily_errors]]],
     ["Storage and credits", [["Commit failures", e.commit_failures], ["Commit, p50 / p99", ms(e.db_commit)], ["REST credits this minute", e.rest_credits_this_minute], ["429 answers", e.rest_429]]],
   ];
   $("metrics").replaceChildren(...groups.map(([title, rows]) => h("div", {}, h("h3", {}, title),

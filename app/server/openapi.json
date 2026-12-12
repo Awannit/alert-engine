@@ -3,7 +3,7 @@
  "info": {
   "title": "alert-engine",
   "version": "1.0.0",
-  "description": "Market alert engine on Twelve Data.\n\n**No authentication.** Every endpoint is public: no key, token or header is needed beyond `Content-Type: application/json`. Anyone who knows a user_id can read and change that user's rules.\n\n**Firing.** A rule fires for a symbol when its condition becomes true, and again only after it has been false. Each firing is one alert, also across restarts.\n\n**Stream and daily rules.** A rule with a `1day` indicator or a `field` is a daily rule: it produces results through `backtest` only. Every other rule is checked on each tick. Mixing 1min/5min/1h indicators with 1day indicators or fields is a 400.\n\n**Indicators.** Computed on closed candles. A crossing between indicators or constants is true only on the tick that closes the candle. Until an indicator has enough candles every comparison with it is false. A live symbol first downloads candle history: until then its indicator rules are pending, while price rules run at once.\n\n**Timestamps.** RFC 3339 in UTC. `triggered_at` is the tick's timestamp for EVAL: symbols and the arrival time of the price for live symbols (the feed only names the market minute). `detected_at` is when the engine decided."
+  "description": "Market alert engine on Twelve Data.\n\n**No authentication.** Every endpoint is public: no key, token or header is needed beyond `Content-Type: application/json`. Anyone who knows a user_id can read and change that user's rules.\n\n**Firing.** A rule fires for a symbol when its condition becomes true, and again only after it has been false. Each firing is one alert, also across restarts.\n\n**Stream and daily rules.** A rule with a `1day` indicator or a `field` is a daily rule: it is judged on the last closed daily candle, alerts when that makes it true, and can be backtested. Every other rule is checked on each tick. Mixing 1min/5min/1h indicators with 1day indicators or fields is a 400.\n\n**News rules.** `{\"news\": {}}` alerts once for every fresh press release of a symbol. It cannot be backtested.\n\n**Indicators.** Computed on closed candles. A crossing between indicators or constants is true only on the tick that closes the candle. Until an indicator has enough candles every comparison with it is false. A live symbol first downloads candle history: until then its indicator rules are pending, while price rules run at once.\n\n**Timestamps.** RFC 3339 in UTC. `triggered_at` is the tick's timestamp for EVAL: symbols and the arrival time of the price for live symbols (the feed only names the market minute). `detected_at` is when the engine decided."
  },
  "servers": [
   {
@@ -209,6 +209,21 @@
            ]
           }
          }
+        },
+        "news": {
+         "summary": "News: one alert per new press release",
+         "value": {
+          "name": "Dividend news",
+          "symbols": [
+           "AAPL",
+           "MSFT"
+          ],
+          "condition": {
+           "news": {
+            "contains": "dividend"
+           }
+          }
+         }
         }
        }
       }
@@ -388,7 +403,7 @@
     ],
     "operationId": "backtest",
     "summary": "What the rule would have fired over the last N trading days",
-    "description": "Daily closed candles only; `price` is the close. A `field` has its current value on every day. The day before the window sets the starting state. Rules using stream intervals cannot be backtested. Costs REST credits, shared by the whole engine.",
+    "description": "Daily closed candles only; `price` is the close. A `field` has its current value on every day. The day before the window sets the starting state. Rules using stream intervals, and news rules, cannot be backtested. Costs REST credits, shared by the whole engine.",
     "parameters": [
      {
       "name": "days",
@@ -697,7 +712,7 @@
  "components": {
   "schemas": {
    "Condition": {
-    "description": "A group (`all` = AND, `any` = OR, at least one member) or one comparison. Nest to any depth up to 64, at most 2000 conditions.",
+    "description": "A group (`all` = AND, `any` = OR, at least one member), one comparison, or `news`. Groups nest to any depth up to 64, at most 2000 conditions. `news` must be the whole condition.",
     "oneOf": [
      {
       "title": "all (AND)",
@@ -748,6 +763,26 @@
        },
        "right": {
         "$ref": "#/components/schemas/Operand"
+       }
+      }
+     },
+     {
+      "title": "news",
+      "type": "object",
+      "required": [
+       "news"
+      ],
+      "properties": {
+       "news": {
+        "type": "object",
+        "description": "Fires once for every new press release of each symbol (from `/press_releases`), published after the rule was created or in the 24 hours before.",
+        "additionalProperties": false,
+        "properties": {
+         "contains": {
+          "type": "string",
+          "description": "Only releases with this in the title, ignoring case."
+         }
+        }
        }
       }
      }
@@ -973,7 +1008,7 @@
      "triggered_at": {
       "type": "string",
       "format": "date-time",
-      "description": "RFC 3339, UTC, milliseconds."
+      "description": "RFC 3339, UTC, milliseconds. The tick's time; for a daily rule the candle's date at 00:00; for a news rule the publication time."
      },
      "detected_at": {
       "type": "string",
@@ -983,9 +1018,12 @@
      "values": {
       "type": "object",
       "additionalProperties": {
-       "type": "number"
+       "type": [
+        "number",
+        "string"
+       ]
       },
-      "description": "Operand values when it fired, keyed like \"price\" or \"rsi(5min,14)\"."
+      "description": "Operand values when it fired, keyed like \"price\" or \"rsi(5min,14)\". For a news rule: \"news_id\", \"title\" and \"published_at\"."
      }
     },
     "additionalProperties": false,
@@ -1276,6 +1314,18 @@
          "histories_loaded"
         ],
         "description": "Present when the live feed is enabled."
+       },
+       "daily_rules": {
+        "type": "integer"
+       },
+       "daily_alerts_fired": {
+        "type": "integer"
+       },
+       "daily_errors": {
+        "type": "integer"
+       },
+       "daily_pass_ms": {
+        "type": "integer"
        }
       },
       "additionalProperties": false,

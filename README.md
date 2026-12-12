@@ -1,7 +1,8 @@
 # Alert engine
 
 A market alert engine in Go on Twelve Data. Traders create rules over REST; the engine watches the
-live price stream and saves exactly one alert each time a rule's condition becomes true.
+live price stream, the daily closes and company press releases, and saves exactly one alert each time a
+rule's condition becomes true.
 
 - **Dashboard:** https://alert-engine-production-725dba05.up.railway.app (no authentication)
 - **API explorer:** [`/docs`](https://alert-engine-production-725dba05.up.railway.app/docs) (Swagger UI), OpenAPI 3.1 at
@@ -19,8 +20,8 @@ live price stream and saves exactly one alert each time a rule's condition becom
 | 4 Stream indicators | done | all six indicators on 1min, 5min and 1h against the API's own values: all within 0.08 % |
 | 5 Stream at scale | done | load tests [below](#measured) |
 | 6 Fundamentals | done | public evals 3/3 |
-| 7 Daily rules at scale | **not claimed** | the credit limiter and `429` handling are built, but nothing was tested at this scale |
-| 8 News and earnings alerts | **not done** | `earnings` fields work in backtests; there are no scheduled daily alerts or news |
+| 7 Daily rules at scale | done | 300 users on 3,000 symbols against a [stand-in API](#measured) that enforces 610 credits a minute: no `429`, no call made twice. Not run at this scale on the real API |
+| 8 News and earnings alerts | done | news alerts from real `/press_releases` items; `earnings` fields in backtests (public evals) and in daily alerts |
 | 9 UI | done | [dashboard](#dashboard), used in a browser against the deployed service |
 
 ## Run it
@@ -55,10 +56,11 @@ Deployment: [`Dockerfile`](Dockerfile) and [`railway.json`](railway.json); a vol
 
 ```
 Twelve Data WebSocket -> per-symbol queue -> worker --+
-                                                      +--> engine: candles -> indicators -> rules
-POST /eval/ticks -------------------------------------+        |
-                                                               v
-                                        one SQLite transaction: alerts + pair state
+                                                      +--> engine: candles -> indicators -> rules --+
+POST /eval/ticks -------------------------------------+                                             |
+                                                                                                    v
+Twelve Data REST ---> cache ---> daily worker: daily rules and news rules ---> one SQLite transaction:
+                                                                               alerts + pair state
 ```
 
 Live ticks and eval ticks go through the same function (`Engine.apply`), so candles, indicators, rule
@@ -82,21 +84,47 @@ The index is loaded from SQLite at start and updated when a rule is created or d
 - Unknown (data not loaded yet) never changes a state, so a restart or reconnect cannot re-arm a rule.
 - After a gap (reconnect, dropped tick) no crossing is judged across the missing ticks. A level rule
   that was saved false and is now true fires once, late.
+- Daily rules use the same saved state, so judging the same candle again changes nothing.
+- A news alert saves the release's id for that rule and symbol in the same transaction.
 
 ### How credits are spent
 
 One REST call is one credit. A limiter allows 600 per clock minute (the plan has 610); callers wait for
-the next minute instead of failing, and a `429` marks the minute as used up.
+the next minute instead of failing, and a `429` marks the minute as used up. Background work (the daily
+worker) may take only three quarters of a minute's credits, so a user's backtest or a new symbol's
+warm-up does not wait behind it.
 
 | Use | Cost |
 |---|---|
 | Live prices | none (WebSocket) |
 | `POST /eval/ticks` | none |
 | Indicator warm-up | 1 per symbol and interval when first needed, and again after a gap |
-| Backtest, per symbol | 1 for daily candles, 1 per daily indicator, 1 per fundamentals endpoint |
+| Daily rules and backtests, per symbol | 1 for daily candles, 1 per daily indicator, 1 per fundamentals endpoint, **shared by every rule and user** |
+| News rules, per symbol | 1 every 5 minutes, shared the same way |
 
-Answers are cached (daily data 10 minutes, fundamentals 6 hours, errors 1 minute) and identical
-requests in flight share one call.
+What keeps this small is the cache, keyed by the request, with identical requests in flight merged:
+
+| Data | Kept |
+|---|---|
+| Daily candles and indicators | until the symbol's next candle can close (16:20 New York, or local midnight), at most 6 hours; 10 minutes in the hour after a close, in case the new candle is late |
+| Fundamentals | 12 hours |
+| Press releases | 5 minutes, without the article text |
+| "No such symbol or data" | 15 minutes; other API errors 1 minute |
+
+So the cost of daily rules depends on how many **different** symbols and series they read, not on how many
+users or rules there are.
+
+### Daily and news rules
+
+Ticks do not run them; [`app/daily`](app/daily/worker.go) does. Every 15 seconds it judges each daily rule
+on the last closed candle of each symbol, using the same code as `backtest`, and each news rule on the
+symbol's latest press releases. With the data cached a pass costs nothing (72 ms for 3,000 symbols). A new
+rule is judged at once, not on the next pass.
+
+- A daily rule alerts when the last closed candle makes it true, and again only after a candle on which it
+  was false. A new rule that is already true alerts immediately. `triggered_at` is the candle's date.
+- A news rule alerts once for every release published after the rule was created, or in the 24 hours
+  before. `triggered_at` is the publication time.
 
 ### Behaviour we had to decide
 
@@ -191,13 +219,23 @@ API (`loadtest`, 30 s, users creating, listing, polling and deleting while eval 
 
 In every run above, including the overload, no alert was repeated or invented.
 
+Daily rules, with a local stand-in for Twelve Data that answers `429` above its limit (300 users, each with
+a rule on 10 symbols of their own, a third of them also reading fundamentals):
+
+| Limit | Result |
+|---|---|
+| 610 a minute | 450 background calls in each minute, at most 540 with backtests on top, **0 answers `429`**; backtests answered in milliseconds while the warm-up ran |
+| none | all 3,000 symbols took 7,000 calls, none made twice; later passes 72 ms; 61 MB memory |
+
+At the real limit a cold start over 3,000 symbols therefore takes about 16 minutes.
+
 ## Dashboard
 
 Open the service's root URL. It is plain HTML and JavaScript served by the engine, and it only calls the
 API below: nothing is evaluated or mocked in the browser.
 
 - **Rules and alerts:** build a rule as a sentence (nested all/any groups, any operand), start from a
-  template, or edit the request JSON; list, delete and backtest rules; watch alerts arrive with their
+  template (including company news), or edit the request JSON; list, delete and backtest rules; watch alerts arrive with their
   values, timestamps and firing number. The firing number is the alert's place among the alerts of its
   rule and symbol.
 - **Test with your own ticks:** send prices to an `EVAL:` symbol through `/eval/ticks`.
@@ -264,7 +302,7 @@ Every error is `{"error": "<what to fix>"}`, for example
 |---|---|
 | `name` | required, not empty |
 | `symbols` | 1 to 1000; one symbol per item, upper-cased, no commas or spaces, at most 64 characters. `EVAL:` symbols are fed only by `/eval/ticks` |
-| `condition` | `{"all":[...]}` (AND), `{"any":[...]}` (OR) or a comparison `{"left","op","right"}`; groups nest to any depth up to 64, at most 2000 conditions |
+| `condition` | `{"all":[...]}` (AND), `{"any":[...]}` (OR), a comparison `{"left","op","right"}`, or `{"news":{}}`; groups nest to any depth up to 64, at most 2000 conditions |
 
 The body is at most 1 MiB. Each rule watches each of its symbols separately.
 
@@ -296,9 +334,16 @@ Anything else is a 400.
 Periods are whole numbers from 1 to 1000, on the close price. On `1day`, any Twelve Data indicator works,
 with its parameters passed through.
 
-**Stream or daily.** A rule with a `1day` indicator or a `field` is a daily rule: it has no live alerts, use
-`backtest`. Every other rule is checked on each tick. Mixing stream intervals with `1day` or `field` is a
-400.
+**Stream or daily.** A rule with a `1day` indicator or a `field` is a daily rule: it alerts after daily
+closes (see [daily and news rules](#daily-and-news-rules)) and can be backtested. Every other rule is checked
+on each tick. Mixing stream intervals with `1day` or `field` is a 400.
+
+**News rules.** The whole condition is `{"news": {}}`, or `{"news": {"contains": "dividend"}}` to count only
+titles with that text. News cannot be combined with other conditions, and cannot be backtested.
+
+```json
+{"name": "Dividend news", "symbols": ["AAPL", "MSFT"], "condition": {"news": {"contains": "dividend"}}}
+```
 
 ### Alerts
 
@@ -313,9 +358,11 @@ Indicators use closed candles, so an indicator crossing is true only on the tick
   "values": {"price": 101}}]}
 ```
 
-- `triggered_at`: the tick's timestamp for `EVAL:` symbols; the arrival time of the price for live symbols.
+- `triggered_at`: the tick's timestamp for `EVAL:` symbols; the arrival time of the price for live symbols;
+  the candle's date for daily rules; the publication time for news.
 - `detected_at`: when the engine decided. `?since=` filters on it, inclusive.
-- `values`: the operands when it fired, keyed like `price` or `rsi(5min,14)`.
+- `values`: the operands when it fired, keyed like `price` or `rsi(5min,14)`; for news `news_id`, `title`
+  and `published_at`.
 - Times are RFC 3339 in UTC. Inputs may also be a date or a time without a zone, read as UTC.
 
 ### Synthetic ticks
@@ -400,8 +447,9 @@ curl -s $U/metrics
 | `app/rule` | rule model, validation, three-valued evaluation, per-symbol index, rules API |
 | `app/engine` | candles, incremental indicators, state and alerts; `/eval/ticks` |
 | `app/feed` | WebSocket supervisor, subscriptions, per-symbol queues, warm-up |
-| `app/backtest` | daily backtest |
-| `app/marketdata` | REST client: credit limiter, cache, request merging |
+| `app/backtest` | daily backtest, and judging a rule on the latest candle |
+| `app/daily` | worker for daily and news rules |
+| `app/marketdata` | REST client: credit limiter, cache, request merging; daily data, fundamentals, press releases |
 | `app/alert`, `app/store`, `app/server`, `app/httpx` | alerts API, SQLite, router and OpenAPI description, helpers |
 | `app/web` | dashboard and API explorer: static files that call the public API |
 | `cmd` | `serve`, `loadtest`, `feedload` |
@@ -413,12 +461,11 @@ backtest). A new stream indicator is a calculator in `app/engine/indicators.go` 
 ## Limitations and future work
 
 This was built solo in one hackathon day, about seven hours. That is enough for an engine that passes the
-public checks for levels 1 to 6, not for a production product. This is what it does not do.
+public checks for levels 1 to 6 and to build levels 7 to 9, not for a production product. This is what it
+does not do.
 
 ### Missing
 
-- **No scheduled daily alerts.** Daily and fundamentals rules answer through `backtest` only; nothing
-  runs them after each market close. News alerts are not built (levels 7 and 8).
 - **No delivery.** Alerts are saved and listed through the API and the dashboard. There is no webhook,
   email or chat notification.
 - **No accounts.** The hackathon contract requires a public API, so there is no authentication and no
@@ -431,6 +478,12 @@ public checks for levels 1 to 6, not for a production product. This is what it d
   needs any more are dropped to make room, longest idle first.
 - Under overload, ticks are dropped and counted, not recovered.
 - A live event for a minute that has no candle is ignored, and a correction never fires a rule by itself.
+- Daily rules are judged on the latest closed candle only: a crossing on a day the engine was down is not
+  reported later.
+- News means press releases (`/press_releases`), the 10 newest per symbol, asked every 5 minutes; with a few
+  thousand news symbols the credit budget stretches that interval. News cannot be combined with conditions.
+- The REST cache is in memory, so a restart downloads the daily data again (alerts are not repeated: their
+  state is in the database).
 - A rule with both price and indicator conditions may skip the indicator part on the first ticks of a new
   symbol, while its history downloads.
 - "Closed" daily candles use a simple clock rule: 16:20 New York for US listings, local midnight
@@ -451,8 +504,8 @@ public checks for levels 1 to 6, not for a production product. This is what it d
 
 ### Where to take it next
 
-1. **Daily scheduler:** evaluate daily rules after each close, sharing one download per symbol across
-   users to stay inside the credit budget; then news and earnings alerts.
+1. **Daily data:** keep the downloaded series on disk, so restarts cost nothing; report crossings missed
+   while down; let news be combined with price conditions.
 2. **Delivery:** an outbox table written in the same transaction as the alert, and a worker that sends
    webhooks or messages with `alert_id` as the idempotency key.
 3. **Safety for real users:** authentication, quotas and rate limits, alert retention and cursor
