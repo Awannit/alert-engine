@@ -217,3 +217,46 @@ func TestConcurrentSymbols(t *testing.T) {
 		seen[key] = true
 	}
 }
+
+// Ticks that could not be saved are counted as lost, never as applied.
+func TestFailedCommitIsNotCountedAsApplied(t *testing.T) {
+	f := newFixture(t)
+	f.rule(`{"left":{"price":{}},"op":"gt","right":{"value":100}}`, "BTC/USD")
+	f.eng.ProcessLive("BTC/USD", []Tick{liveTick(t0, 90, false)})
+	if err := f.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.eng.ProcessLive("BTC/USD", []Tick{liveTick(t0.Add(time.Second), 110, false), liveTick(t0.Add(2*time.Second), 111, false)})
+	if applied, failed := f.eng.Ticks.Load(), f.eng.Failed.Load(); applied != 1 || failed != 2 {
+		t.Fatalf("applied %d, failed %d; want 1 and 2", applied, failed)
+	}
+	f.open() // for the fixture's cleanup
+}
+
+// A slow database delays the answer to /eval/ticks: it is never sent before
+// the alerts are durable.
+func TestEvalWaitsForASlowCommit(t *testing.T) {
+	f := newFixture(t)
+	f.rule(`{"left":{"price":{}},"op":"gt","right":{"value":100}}`, "EVAL:A")
+	blocked, release := make(chan struct{}), make(chan struct{})
+	go func() {
+		_ = f.db.Write(func(*store.Tx) error {
+			close(blocked)
+			<-release
+			return nil
+		})
+	}()
+	<-blocked
+	done := make(chan error, 1)
+	go func() { done <- f.eng.ProcessEval([]Tick{{Symbol: "EVAL:A", Price: 101, TS: t0.UnixMicro()}}) }()
+	select {
+	case err := <-done:
+		t.Fatalf("acknowledged before the commit (err %v)", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	f.want(1, "after the slow commit")
+}

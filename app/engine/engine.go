@@ -46,7 +46,8 @@ type Engine struct {
 
 	large sync.Mutex // one very large eval request at a time
 
-	Ticks       atomic.Int64 // ticks applied
+	Ticks       atomic.Int64 // ticks applied and, if they changed anything, committed
+	Failed      atomic.Int64 // live ticks lost to a database error
 	Corrections atomic.Int64 // late live events that changed a closed candle
 	LateIgnored atomic.Int64 // late live events with no candle to change
 	AlertsFired atomic.Int64
@@ -143,6 +144,7 @@ type batch struct {
 	pairs   map[pairKey]*pair
 	candles []candleRec
 	evalSym map[string]*symbolState
+	ticks   int   // ticks applied, counted once they are committed
 	now     int64 // detected_at of the alerts, set by write
 }
 
@@ -239,7 +241,7 @@ func (e *Engine) apply(st *symbolState, t Tick, rules []*rule.Rule, b *batch) {
 	if st.eval {
 		b.evalSym[st.sym] = st
 	}
-	e.Ticks.Add(1)
+	b.ticks++
 }
 
 // correct handles a live event of an earlier market minute. It is not a new
@@ -267,6 +269,7 @@ func (e *Engine) ProcessLive(sym string, ticks []Tick) {
 	start := time.Now()
 	st, err := e.lock(sym)
 	if err != nil {
+		e.Failed.Add(int64(len(ticks)))
 		e.log.Error("live tick", "symbol", sym, "err", err)
 		return
 	}
@@ -281,14 +284,17 @@ func (e *Engine) ProcessLive(sym string, ticks []Tick) {
 		e.apply(st, t, rules, b)
 	}
 	if b.empty() {
+		e.Ticks.Add(int64(b.ticks))
 		return
 	}
 	if err := e.db.Write(b.write); err != nil {
 		e.CommitFails.Add(1)
+		e.Failed.Add(int64(b.ticks))
 		e.log.Error("commit live ticks", "symbol", sym, "err", err)
 		e.discard(st)
 		return
 	}
+	e.Ticks.Add(int64(b.ticks))
 	e.AlertsFired.Add(int64(len(b.alerts)))
 	for _, a := range b.alerts {
 		if a.times.Received != 0 {
@@ -371,6 +377,7 @@ func (e *Engine) ProcessEval(ticks []Tick) error {
 		}
 		return fmt.Errorf("commit: %w", err)
 	}
+	e.Ticks.Add(int64(b.ticks))
 	e.AlertsFired.Add(int64(len(b.alerts)))
 	e.Process.Observe(time.Since(start))
 	return nil

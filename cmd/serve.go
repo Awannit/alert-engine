@@ -74,7 +74,7 @@ func serve(ctx context.Context) error {
 	metrics := func() any {
 		out := gin.H{
 			"rules": index.Count(), "symbols_in_memory": eng.Symbols(),
-			"ticks_applied": eng.Ticks.Load(), "alerts_fired": eng.AlertsFired.Load(),
+			"ticks_applied": eng.Ticks.Load(), "ticks_failed": eng.Failed.Load(), "alerts_fired": eng.AlertsFired.Load(),
 			"late_corrections": eng.Corrections.Load(), "late_ignored": eng.LateIgnored.Load(),
 			"commit_failures": eng.CommitFails.Load(), "detect_latency": eng.Detect.Summary(),
 			"tick_batch_latency": eng.Process.Summary(), "db_commit": db.Commit.Summary(), "db_write_wait": db.Wait.Summary(),

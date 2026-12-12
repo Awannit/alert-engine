@@ -104,6 +104,7 @@ func eventually(t *testing.T, what string, cond func() bool) {
 }
 
 type rig struct {
+	db     *store.Store
 	server *fakeTwelveData
 	rules  *rule.Service
 	alerts *alert.Repository
@@ -135,7 +136,7 @@ func start(t *testing.T, stall time.Duration, history ...History) *rig {
 		hs.Close()
 		_ = db.Close()
 	})
-	return &rig{server: server, rules: rule.NewService(db, index, 500), alerts: alert.NewRepository(db), feed: f}
+	return &rig{db: db, server: server, rules: rule.NewService(db, index, 500), alerts: alert.NewRepository(db), feed: f}
 }
 
 func (r *rig) rule(t *testing.T, cond string, symbol string) {
@@ -319,4 +320,42 @@ func TestIndicatorSymbolsWarmBeforeSubscribing(t *testing.T) {
 	eventually(t, "the indicator symbol", func() bool { _, s := r.server.state(); return s["ETH/USD"] })
 	r.server.price("ETH/USD", 1)
 	eventually(t, "an alert from the very first tick", func() bool { return r.count() == 1 })
+}
+
+// While the database is stuck, a symbol's queue fills and further ticks are
+// dropped and counted. Afterwards the queue drains, and the drop is treated
+// as a gap: nothing is repeated, and the rule keeps working.
+func TestSlowDatabaseDropsAreCountedAndRecovered(t *testing.T) {
+	r := start(t, time.Minute)
+	r.rule(t, `{"left":{"price":{}},"op":"gt","right":{"value":100}}`, "BTC/USD")
+	eventually(t, "the subscription", func() bool { _, s := r.server.state(); return s["BTC/USD"] })
+
+	blocked, release := make(chan struct{}), make(chan struct{})
+	go func() {
+		_ = r.db.Write(func(*store.Tx) error {
+			close(blocked)
+			<-release
+			return nil
+		})
+	}()
+	<-blocked
+	const sent = 2000
+	for range sent {
+		r.server.price("BTC/USD", 101)
+	}
+	eventually(t, "every price to arrive", func() bool { return r.feed.prices.Load() == sent })
+	if r.feed.disp.Dropped.Load() == 0 {
+		t.Fatal("nothing was dropped")
+	}
+	close(release)
+	handled := func() int64 { return r.feed.eng.Ticks.Load() + r.feed.disp.Dropped.Load() }
+	eventually(t, "the queue to drain", func() bool { return r.feed.disp.depth() == 0 && handled() == sent })
+	eventually(t, "the one alert", func() bool { return r.count() == 1 })
+
+	r.server.price("BTC/USD", 90)
+	r.server.price("BTC/USD", 110)
+	eventually(t, "the next crossing", func() bool { return r.count() == 2 })
+	if f := r.feed.eng.Failed.Load(); f != 0 {
+		t.Fatalf("%d ticks failed", f)
+	}
 }
