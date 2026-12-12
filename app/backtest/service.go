@@ -78,28 +78,37 @@ func (s *Service) Run(ctx context.Context, r *rule.Rule, days int) ([]Alert, err
 	if err != nil {
 		return nil, err
 	}
+	// The first failure, or the caller leaving, cancels the rest and is the
+	// cause reported.
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	results := make([][]Alert, len(r.Symbols))
-	errs := make([]error, len(r.Symbols))
 	var wg sync.WaitGroup
 	// A buffered channel is a counting semaphore: sending takes a place and
 	// blocks while all are taken.
 	mine := make(chan struct{}, perRequest)
 	for i, sym := range r.Symbols {
 		mine <- struct{}{}
+		if ctx.Err() != nil {
+			break // start no more downloads
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			defer func() { <-mine }()
-			results[i], errs[i] = s.symbol(ctx, r.Cond, sym, days, inds, fields)
+			var err error
+			if results[i], err = s.symbol(ctx, r.Cond, sym, days, inds, fields); err != nil {
+				cancel(fmt.Errorf("%s: %w", sym, err))
+			}
 		}()
 	}
 	wg.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
 	out := []Alert{}
-	for i := range r.Symbols {
-		if errs[i] != nil {
-			return nil, fmt.Errorf("%s: %w", r.Symbols[i], errs[i])
-		}
-		out = append(out, results[i]...)
+	for _, alerts := range results {
+		out = append(out, alerts...)
 	}
 	sort.SliceStable(out, func(a, b int) bool { return out[a].TriggeredAt < out[b].TriggeredAt })
 	return out, nil
@@ -167,18 +176,22 @@ func (s *Service) load(ctx context.Context, sym string, need int,
 
 func (s *Service) symbol(ctx context.Context, cond *rule.Condition, sym string, days int,
 	inds []*rule.Indicator, fields []string) ([]Alert, error) {
-	// Held from the download to the end of the replay: that is how long the
-	// symbol's data stays in memory. A request takes at most perRequest, so
-	// one that waits for credits leaves places for others.
+	// days in the window, plus the day before it (starting state), plus
+	// the day before that (the starting day's crossings need a previous).
+	need := days + 2
+	// Download first, holding no shared place: this can wait minutes for
+	// credits, and a backtest whose data is cached must not wait behind it.
+	if _, err := s.load(ctx, sym, need, inds, fields); err != nil {
+		return nil, err
+	}
 	select {
 	case s.sem <- struct{}{}:
 		defer func() { <-s.sem }()
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	// days in the window, plus the day before it (starting state), plus
-	// the day before that (the starting day's crossings need a previous).
-	src, err := s.load(ctx, sym, days+2, inds, fields)
+	// Read again, now from the cache. Only this copy is kept for the replay.
+	src, err := s.load(ctx, sym, need, inds, fields)
 	if err != nil {
 		return nil, err
 	}
