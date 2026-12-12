@@ -76,3 +76,25 @@ func TestMissingPathIsAbsent(t *testing.T) {
 		t.Fatalf("v=%+v err=%v, want absent", v, err)
 	}
 }
+
+func TestLimiterSpendsAtMostTheBudget(t *testing.T) {
+	lim := NewLimiter(5)
+	lim.now = func() time.Time { return time.Date(2026, 12, 12, 12, 0, 30, 0, time.UTC) } // time stands still
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	var granted atomic.Int64
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if lim.Reserve(ctx) == nil {
+				granted.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if granted.Load() != 5 {
+		t.Fatalf("%d calls granted in one minute, want 5", granted.Load())
+	}
+}

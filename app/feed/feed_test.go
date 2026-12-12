@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -231,4 +232,36 @@ func TestFullQueueDropsAndMarksGap(t *testing.T) {
 	if !q.ticks[0].Gap {
 		t.Fatal("the first tick after a drop must be marked as following a gap")
 	}
+}
+
+// A fatal error from Twelve Data ends the SDK client for good; the feed
+// must build a new one and carry on.
+func TestRecoversFromRejectedKey(t *testing.T) {
+	server := &fakeTwelveData{}
+	var rejected atomic.Bool
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rejected.CompareAndSwap(false, true) {
+			http.Error(w, `{"status":"error","code":401,"message":"invalid api key"}`, http.StatusUnauthorized)
+			return
+		}
+		server.ServeHTTP(w, r)
+	}))
+	db, err := store.Open(filepath.Join(t.TempDir(), "a.db"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	index := rule.NewIndex()
+	f := New(Options{APIKey: "test-key", URL: "ws" + strings.TrimPrefix(hs.URL, "http"),
+		MaxSymbols: 500, Workers: 1, StallTimeout: time.Minute}, index, engine.New(db, index, nil, log), log)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { f.Run(ctx); close(done) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		hs.Close()
+		_ = db.Close()
+	})
+	eventually(t, "a connection after the rejection", func() bool { n, _ := server.state(); return n == 1 })
 }
