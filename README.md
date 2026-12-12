@@ -7,7 +7,7 @@ live price stream and saves exactly one alert each time a rule's condition becom
 - **API explorer:** [`/docs`](https://alert-engine-production-725dba05.up.railway.app/docs) (Swagger UI), OpenAPI 3.1 at
   [`/openapi.json`](https://alert-engine-production-725dba05.up.railway.app/openapi.json)
 - **In this file:** [levels](#levels-completed), [running it](#run-it), [design](#how-it-works),
-  [testing](#testing-guide), [measurements](#measured), [API reference](#api-reference), [limits](#limits)
+  [testing](#testing-guide), [measurements](#measured), [API reference](#api-reference), [limitations and future work](#limitations-and-future-work)
 
 ## Levels completed
 
@@ -410,13 +410,58 @@ A new operand is added in `app/rule` (parse and validate) and one `case` in each
 backtest). A new stream indicator is a calculator in `app/engine/indicators.go` and its entry in
 `StreamIndicators` (`app/rule/condition.go`).
 
-## Limits
+## Limitations and future work
 
-- At most 500 live symbols at once (the WebSocket plan). Rules on further symbols wait; subscriptions no
-  rule needs any more are dropped to make room, longest idle first.
-- One instance with one SQLite file. Writes are serialised and committed in groups.
+This was built solo in one hackathon day, about seven hours. That is enough for an engine that passes the
+public checks for levels 1 to 6, not for a production product. This is what it does not do.
+
+### Missing
+
+- **No scheduled daily alerts.** Daily and fundamentals rules answer through `backtest` only; nothing
+  runs them after each market close. News alerts are not built (levels 7 and 8).
+- **No delivery.** Alerts are saved and listed through the API and the dashboard. There is no webhook,
+  email or chat notification.
+- **No accounts.** The hackathon contract requires a public API, so there is no authentication and no
+  per-user rate limit. Do not put anything private in a rule.
+- **No rule editing or pausing**, only create and delete. Alerts are never expired or paginated.
+
+### Edges in behaviour
+
+- At most 500 live symbols (the WebSocket plan). Rules needing more are refused; subscriptions no rule
+  needs any more are dropped to make room, longest idle first.
+- Under overload, ticks are dropped and counted, not recovered.
+- A live event for a minute that has no candle is ignored, and a correction never fires a rule by itself.
+- A rule with both price and indicator conditions may skip the indicator part on the first ticks of a new
+  symbol, while its history downloads.
+- "Closed" daily candles use a simple clock rule: 16:20 New York for US listings, local midnight
+  elsewhere. There is no exchange calendar.
 - `detected_at` is stamped when the alert's transaction starts, a few milliseconds before the commit ends.
-- A live event for a minute that has no candle is ignored.
 - For daily indicators other than the six above, an unknown `output` is reported when backtesting, not
   when the rule is created.
-- Hosted on a trial plan: a 0.5 GB disk, and at most 10 automatic restarts after crashes.
+
+### Operations
+
+- One instance and one SQLite file: no replica, backup or failover.
+- Hosted on a trial plan: a 0.5 GB disk (roughly half a million alerts) and at most 10 automatic restarts
+  after crashes.
+- Load tests ran on a 10-core laptop, not on the hosted instance, and there was no multi-day soak.
+- `/metrics` and logs are the only monitoring; nothing pages anyone.
+- The dashboard polls every few seconds, loads a user's whole alert history when opened, and has no
+  automated browser tests. The explorer loads Swagger UI from a CDN.
+
+### Where to take it next
+
+1. **Daily scheduler:** evaluate daily rules after each close, sharing one download per symbol across
+   users to stay inside the credit budget; then news and earnings alerts.
+2. **Delivery:** an outbox table written in the same transaction as the alert, and a worker that sends
+   webhooks or messages with `alert_id` as the idempotency key.
+3. **Safety for real users:** authentication, quotas and rate limits, alert retention and cursor
+   pagination.
+4. **Scale and durability:** backups and a standby, or Postgres; then several engines, each owning a set
+   of symbols, which per-symbol state already makes natural.
+5. **Market correctness:** exchange calendars and holidays, and reconciling live candles with the API
+   after gaps.
+6. **Product:** push updates instead of polling, price charts with the rule's levels, rule editing,
+   templates shared between traders.
+7. **Engineering:** CI for tests, race detector and lint; browser tests; load and soak tests on the real
+   host; metrics export with alerting.
