@@ -16,6 +16,7 @@ type Index struct {
 	byUser map[string][]*Rule
 	demand map[string]int // live (non-EVAL) symbol -> number of stream rules
 	notify func()         // called after demand changes
+	daily  func(*Rule)    // called after a daily or news rule is added
 }
 
 // NewIndex returns an empty index.
@@ -23,7 +24,7 @@ func NewIndex() *Index {
 	return &Index{
 		byID: map[int64]*Rule{}, bySym: map[string][]*Rule{},
 		byUser: map[string][]*Rule{}, demand: map[string]int{},
-		notify: func() {},
+		notify: func() {}, daily: func(*Rule) {},
 	}
 }
 
@@ -32,6 +33,27 @@ func (x *Index) OnDemandChange(fn func()) {
 	x.mu.Lock()
 	x.notify = fn
 	x.mu.Unlock()
+}
+
+// OnDailyRule registers a function called for every daily or news rule added.
+// It must not block.
+func (x *Index) OnDailyRule(fn func(*Rule)) {
+	x.mu.Lock()
+	x.daily = fn
+	x.mu.Unlock()
+}
+
+// Daily returns the daily and news rules, the ones ticks do not run.
+func (x *Index) Daily() []*Rule {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+	var out []*Rule
+	for _, r := range x.byID {
+		if r.Daily {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // ForSymbol returns the stream rules for a symbol. Do not modify the slice.
@@ -97,10 +119,13 @@ func (x *Index) Add(r *Rule) {
 			}
 		}
 	}
-	notify := x.notify
+	notify, daily := x.notify, x.daily
 	x.mu.Unlock()
 	if changed {
 		notify()
+	}
+	if r.Daily {
+		daily(r)
 	}
 }
 

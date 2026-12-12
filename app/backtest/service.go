@@ -38,18 +38,18 @@ func NewService(md MarketData, maxRunning int) *Service {
 	return &Service{md: md, sem: make(chan struct{}, maxRunning)}
 }
 
-// Run returns what r would have fired over the last days daily candles of
-// each of its symbols. The day before the window sets the starting state,
-// so a condition already true then does not fire on the first day.
-func (s *Service) Run(ctx context.Context, r *rule.Rule, days int) ([]Alert, error) {
-	var inds []*rule.Indicator
-	var fields []string
-	var bad error
+// needs lists the daily data a condition reads besides the closes. It refuses
+// conditions that daily candles cannot answer.
+func needs(c *rule.Condition) (inds []*rule.Indicator, fields []string, err error) {
+	if c.News != nil {
+		return nil, nil, &rule.ValidationError{Msg: "a news rule fires on press releases as they appear, " +
+			"so it cannot be backtested: read its alerts"}
+	}
 	seen := map[string]bool{}
-	r.Cond.Walk(func(o *rule.Operand) {
+	c.Walk(func(o *rule.Operand) {
 		switch {
 		case o.Kind == rule.KindIndicator && o.Ind.Interval != rule.Interval1Day:
-			bad = &rule.ValidationError{Msg: fmt.Sprintf(
+			err = &rule.ValidationError{Msg: fmt.Sprintf(
 				"backtest runs on daily candles: indicator %s uses interval %s; use \"1day\" in rules you backtest",
 				o.Ind.Name, o.Ind.Interval)}
 		case o.Kind == rule.KindIndicator && !seen[o.Ind.Key]:
@@ -60,16 +60,17 @@ func (s *Service) Run(ctx context.Context, r *rule.Rule, days int) ([]Alert, err
 			fields = append(fields, o.Field)
 		}
 	})
-	if bad != nil {
-		return nil, bad
-	}
-	select {
-	case s.sem <- struct{}{}:
-		defer func() { <-s.sem }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	return inds, fields, err
+}
 
+// Run returns what r would have fired over the last days daily candles of
+// each of its symbols. The day before the window sets the starting state,
+// so a condition already true then does not fire on the first day.
+func (s *Service) Run(ctx context.Context, r *rule.Rule, days int) ([]Alert, error) {
+	inds, fields, err := needs(r.Cond)
+	if err != nil {
+		return nil, err
+	}
 	results := make([][]Alert, len(r.Symbols))
 	errs := make([]error, len(r.Symbols))
 	var wg sync.WaitGroup
@@ -92,11 +93,36 @@ func (s *Service) Run(ctx context.Context, r *rule.Rule, days int) ([]Alert, err
 	return out, nil
 }
 
-func (s *Service) symbol(ctx context.Context, cond *rule.Condition, sym string, days int,
-	inds []*rule.Indicator, fields []string) ([]Alert, error) {
-	// days in the window, plus the day before it (starting state), plus
-	// the day before that (the starting day's crossings need a previous).
-	need := days + 2
+// Point is a rule judged on the last closed daily candle of one symbol.
+type Point struct {
+	Date   string // YYYY-MM-DD of the candle
+	Truth  rule.Truth
+	Values string // JSON of the operand values
+}
+
+// latestDays is the default backtest window, so judging the latest candle
+// and backtesting a rule read the same cached answers.
+const latestDays = 30
+
+// Latest judges r on symbol's last closed daily candle. A symbol without
+// candles is Unknown.
+func (s *Service) Latest(ctx context.Context, r *rule.Rule, symbol string) (Point, error) {
+	inds, fields, err := needs(r.Cond)
+	if err != nil {
+		return Point{}, err
+	}
+	src, err := s.load(ctx, symbol, latestDays+2, inds, fields)
+	if err != nil || len(src.candles) == 0 {
+		return Point{}, err
+	}
+	src.day = len(src.candles) - 1
+	t := rule.Evaluate(r.Cond, src)
+	return Point{Date: src.candles[src.day].Date, Truth: t, Values: rule.ValuesJSON(r.Cond, src)}, nil
+}
+
+// load fetches one symbol's closes, indicators and fields.
+func (s *Service) load(ctx context.Context, sym string, need int,
+	inds []*rule.Indicator, fields []string) (*daySource, error) {
 	src := &daySource{inds: make(map[string]map[string]float64, len(inds)), fields: make(map[string]rule.Value, len(fields))}
 	var mu sync.Mutex
 	err := parallel(ctx, len(inds)+len(fields)+1, func(ctx context.Context, i int) error {
@@ -123,6 +149,24 @@ func (s *Service) symbol(ctx context.Context, cond *rule.Condition, sym string, 
 	})
 	if err != nil {
 		return nil, err
+	}
+	return src, nil
+}
+
+func (s *Service) symbol(ctx context.Context, cond *rule.Condition, sym string, days int,
+	inds []*rule.Indicator, fields []string) ([]Alert, error) {
+	// days in the window, plus the day before it (starting state), plus
+	// the day before that (the starting day's crossings need a previous).
+	src, err := s.load(ctx, sym, days+2, inds, fields)
+	if err != nil {
+		return nil, err
+	}
+	// Only the replay is limited: waiting for data must not hold a place.
+	select {
+	case s.sem <- struct{}{}:
+		defer func() { <-s.sem }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 
 	start := max(0, len(src.candles)-days)

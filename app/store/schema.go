@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 )
 
@@ -42,6 +43,13 @@ CREATE TABLE IF NOT EXISTS alerts (
 	UNIQUE (rule_id, symbol, fire_no)
 );
 CREATE INDEX IF NOT EXISTS alerts_user_time ON alerts(user_id, detected_at, alert_id);
+
+CREATE TABLE IF NOT EXISTS news_seen (
+	rule_id INTEGER NOT NULL,
+	symbol  TEXT    NOT NULL,
+	news_id TEXT    NOT NULL,
+	PRIMARY KEY (rule_id, symbol, news_id)
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS eval_symbol (
 	symbol       TEXT PRIMARY KEY,
@@ -123,6 +131,36 @@ func (w writeStmts) in(tx *sql.Tx) writeStmts {
 		insAlert: tx.Stmt(w.insAlert), upPair: tx.Stmt(w.upPair),
 		upEvalSym: tx.Stmt(w.upEvalSym), insCandle: tx.Stmt(w.insCandle),
 	}
+}
+
+// Pair states, saved in pair_state.state.
+const (
+	PairNever = iota
+	PairFalse
+	PairTrue
+)
+
+// PairState reads one (rule, symbol) state inside the transaction, for writers
+// that do not keep it in memory.
+func (t *Tx) PairState(ruleID int64, symbol string) (state, fireCount int, err error) {
+	err = t.tx.QueryRow(`SELECT state, fire_count FROM pair_state WHERE rule_id = ? AND symbol = ?`,
+		ruleID, symbol).Scan(&state, &fireCount)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PairNever, 0, nil
+	}
+	return state, fireCount, err
+}
+
+// MarkNews records that a press release was handled for a rule and symbol. It
+// reports whether this is the first time.
+func (t *Tx) MarkNews(ruleID int64, symbol, newsID string) (bool, error) {
+	res, err := t.tx.Exec(`INSERT INTO news_seen(rule_id, symbol, news_id) VALUES(?, ?, ?) ON CONFLICT DO NOTHING`,
+		ruleID, symbol, newsID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // Times are an alert's moments, in microseconds. detected_at is Tx.Now.

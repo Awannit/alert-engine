@@ -9,13 +9,14 @@ import (
 	"sync"
 
 	"github.com/Awannit/alert-engine/app/rule"
+	"github.com/Awannit/alert-engine/app/store"
 )
 
 // Pair states, saved in pair_state.state.
 const (
-	pairNever = 0
-	pairFalse = 1
-	pairTrue  = 2
+	pairNever = store.PairNever
+	pairFalse = store.PairFalse
+	pairTrue  = store.PairTrue
 )
 
 const (

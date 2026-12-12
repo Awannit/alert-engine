@@ -22,7 +22,7 @@ type Rule struct {
 	Symbols   []string
 	Condition json.RawMessage // exactly as the user sent it
 	Cond      *Condition
-	Daily     bool // evaluated on daily candles (1day indicators or fields, no stream indicators)
+	Daily     bool // not run on ticks: 1day indicators, fields or news
 	CreatedAt int64
 }
 
@@ -117,11 +117,11 @@ func Parse(raw []byte) (*Rule, error) {
 	return r, nil
 }
 
-// isDaily: a rule with a 1day indicator or a field is evaluated on daily
-// candles; everything else runs on ticks.
+// isDaily: a rule with a 1day indicator, a field or news is run by the daily
+// worker; everything else runs on ticks.
 func isDaily(c *Condition) bool {
 	daily, stream := dataUsed(c)
-	return daily && !stream
+	return c.News != nil || daily && !stream
 }
 
 // dataUsed reports whether c reads daily data (1day indicators, fields) and

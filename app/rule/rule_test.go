@@ -134,3 +134,23 @@ func TestMixedIntervals(t *testing.T) {
 		}
 	}
 }
+
+func TestNewsCondition(t *testing.T) {
+	body := func(cond string) []byte {
+		return []byte(`{"name":"n","symbols":["AAPL"],"condition":` + cond + `}`)
+	}
+	for _, ok := range []string{`{"news":{}}`, `{"news":{"contains":"dividend"}}`} {
+		r, err := Parse(body(ok))
+		if err != nil || !r.Daily || r.Cond.News == nil {
+			t.Fatalf("%s: %+v, %v", ok, r, err)
+		}
+	}
+	for _, bad := range []string{
+		`{"news":true}`, `{"news":{"since":"today"}}`, `{"news":{"contains":5}}`, `{"news":{},"op":"gt"}`,
+		`{"all":[{"news":{}},{"left":{"price":{}},"op":"gt","right":{"value":1}}]}`,
+	} {
+		if _, err := Parse(body(bad)); err == nil {
+			t.Errorf("%s was accepted", bad)
+		}
+	}
+}

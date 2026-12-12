@@ -52,6 +52,8 @@ type Source interface {
 // is Unknown.
 func Evaluate(c *Condition, s Source) Truth {
 	switch {
+	case c.News != nil:
+		return Unknown // an event, not a state: see the daily worker
 	case c.All != nil:
 		res := True
 		for _, sub := range c.All {

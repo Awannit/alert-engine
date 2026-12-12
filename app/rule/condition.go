@@ -101,12 +101,24 @@ func (o *Operand) Label() string {
 	}
 }
 
-// Condition is a node of the condition tree: either a group (All or Any) or
-// a comparison (Left Op Right).
+// Condition is a node of the condition tree: a group (All or Any), a
+// comparison (Left Op Right) or, only as the whole condition, News.
 type Condition struct {
 	All, Any    []*Condition
 	Left, Right *Operand
 	Op          Op
+	News        *News
+}
+
+// News is an event rather than a state: it happens once for every new press
+// release of a symbol.
+type News struct {
+	Contains string // only titles containing this, ignoring case
+}
+
+// Matches reports whether a release with this title counts.
+func (n *News) Matches(title string) bool {
+	return n.Contains == "" || strings.Contains(strings.ToLower(title), strings.ToLower(n.Contains))
 }
 
 // IsGroup reports whether the node is all/any.
@@ -154,6 +166,9 @@ func (p *parser) condition(raw json.RawMessage, path string, depth int) (*Condit
 	if err != nil {
 		return nil, err
 	}
+	if has(obj, "news") {
+		return newsCondition(obj, path, depth)
+	}
 	_, hasAll := obj["all"]
 	_, hasAny := obj["any"]
 	_, hasOp := obj["op"]
@@ -188,7 +203,7 @@ func (p *parser) condition(raw json.RawMessage, path string, depth int) (*Condit
 	_, hasLeft := obj["left"]
 	_, hasRight := obj["right"]
 	if !hasOp && !hasLeft && !hasRight {
-		return nil, bad(path, `must be {"all": [...]}, {"any": [...]} or {"left": ..., "op": ..., "right": ...}`)
+		return nil, bad(path, `must be {"all": [...]}, {"any": [...]}, {"left": ..., "op": ..., "right": ...} or {"news": {}}`)
 	}
 	var opStr string
 	if err := json.Unmarshal(obj["op"], &opStr); err != nil || !hasOp {
@@ -215,6 +230,30 @@ func (p *parser) condition(raw json.RawMessage, path string, depth int) (*Condit
 		return nil, err
 	}
 	return &Condition{Left: left, Op: op, Right: right}, nil
+}
+
+func newsCondition(obj map[string]json.RawMessage, path string, depth int) (*Condition, error) {
+	if depth > 0 {
+		return nil, bad(path+".news", "news must be the whole condition: it cannot be combined inside all or any")
+	}
+	if len(obj) != 1 {
+		return nil, bad(path, `a news condition is just {"news": {}}: remove the other keys`)
+	}
+	settings, err := object(obj["news"], path+".news")
+	if err != nil {
+		return nil, err
+	}
+	n := &News{}
+	for k, v := range settings {
+		if k != "contains" {
+			return nil, bad(path+".news."+k, `unknown setting: only "contains" is accepted`)
+		}
+		if err := json.Unmarshal(v, &n.Contains); err != nil {
+			return nil, bad(path+".news.contains", "must be a string")
+		}
+		n.Contains = strings.TrimSpace(n.Contains)
+	}
+	return &Condition{News: n}, nil
 }
 
 var (
