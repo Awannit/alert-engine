@@ -184,7 +184,9 @@ type serverError struct {
 	msg  string
 }
 
-func (e *serverError) Error() string { return fmt.Sprintf("Twelve Data unavailable (%d): %s", e.code, e.msg) }
+func (e *serverError) Error() string {
+	return fmt.Sprintf("Twelve Data unavailable (%d): %s", e.code, e.msg)
+}
 
 func (c *Client) do(ctx context.Context, pathQuery string) ([]byte, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+pathQuery, nil)
