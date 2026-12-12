@@ -14,6 +14,7 @@ import (
 	"github.com/Awannit/alert-engine/app/alert"
 	"github.com/Awannit/alert-engine/app/backtest"
 	"github.com/Awannit/alert-engine/app/config"
+	"github.com/Awannit/alert-engine/app/daily"
 	"github.com/Awannit/alert-engine/app/engine"
 	"github.com/Awannit/alert-engine/app/feed"
 	"github.com/Awannit/alert-engine/app/marketdata"
@@ -28,7 +29,7 @@ import (
 func init() {
 	root.AddCommand(&cobra.Command{
 		Use:   "serve",
-		Short: "Run the HTTP API, the engine and (if FEED_ENABLED) the live feed",
+		Short: "Run the HTTP API, the engine, the daily worker and (if FEED_ENABLED) the live feed",
 		RunE:  func(cmd *cobra.Command, _ []string) error { return serve(cmd.Context()) },
 	})
 }
@@ -58,6 +59,19 @@ func serve(ctx context.Context) error {
 	md := marketdata.NewClient(cfg.RESTBaseURL, cfg.APIKey, marketdata.NewLimiter(cfg.CreditsPerMin))
 	bt := backtest.NewService(md, 8)
 
+	// Daily and news rules need the REST API, so they wait for a key.
+	worker := daily.NewWorker(db, index, bt, md, log)
+	workCtx, stopWork := context.WithCancel(ctx)
+	defer stopWork()
+	var workDone sync.WaitGroup
+	if cfg.APIKey != "" {
+		workDone.Add(1)
+		go func() {
+			defer workDone.Done()
+			worker.Run(workCtx)
+		}()
+	}
+
 	var live *feed.Feed
 	var feedDone sync.WaitGroup
 	feedCtx, stopFeed := context.WithCancel(ctx)
@@ -82,6 +96,9 @@ func serve(ctx context.Context) error {
 			"rest_requests": md.Requests.Load(), "rest_cache_hits": md.CacheHits.Load(),
 			"rest_429": md.RateLimited.Load(), "rest_credits_this_minute": md.Limiter().Used(),
 		}
+		out["daily_rules"] = len(index.Daily())
+		out["daily_alerts_fired"], out["daily_errors"] = worker.Fired.Load(), worker.Errors.Load()
+		out["daily_pass_ms"] = worker.PassMS.Load()
 		if live != nil {
 			out["feed"] = live.Stats()
 		}
@@ -113,6 +130,8 @@ func serve(ctx context.Context) error {
 	log.Info("shutting down")
 	stopFeed()
 	feedDone.Wait() // no more live writes before the database closes
+	stopWork()
+	workDone.Wait()
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return srv.Shutdown(sctx)
