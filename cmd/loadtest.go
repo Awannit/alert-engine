@@ -22,7 +22,7 @@ type loadOptions struct {
 	url                            string
 	users, rules, symbols, senders int
 	batch                          int
-	duration                       time.Duration
+	duration, ramp                 time.Duration
 	pid                            int
 }
 
@@ -45,6 +45,7 @@ func init() {
 	f.IntVar(&o.batch, "batch", 20, "ticks per request")
 	f.DurationVar(&o.duration, "duration", 30*time.Second, "how long to send load")
 	f.IntVar(&o.pid, "pid", 0, "engine process id, to sample its CPU and memory")
+	f.DurationVar(&o.ramp, "ramp", 0, "spread the start of the users over this time")
 	root.AddCommand(c)
 }
 
@@ -174,28 +175,7 @@ func loadtest(ctx context.Context, o loadOptions) error {
 	l.create.report("create(setup)", setupTime)
 	l.create = stats{}
 
-	var peakCPU, peakRSS, firstRSS float64
-	sctx, stopSampling := context.WithCancel(ctx)
-	var sampled sync.WaitGroup
-	if o.pid > 0 {
-		sampled.Add(1)
-		go func() {
-			defer sampled.Done()
-			for sctx.Err() == nil {
-				var cpu, rss float64
-				out, err := exec.CommandContext(sctx, "ps", "-o", "%cpu=,rss=", "-p", fmt.Sprint(o.pid)).Output()
-				if err == nil {
-					if _, err := fmt.Sscan(string(out), &cpu, &rss); err == nil {
-						if firstRSS == 0 {
-							firstRSS = rss
-						}
-						peakCPU, peakRSS = max(peakCPU, cpu), max(peakRSS, rss)
-					}
-				}
-				time.Sleep(500 * time.Millisecond)
-			}
-		}()
-	}
+	stopSampling := sampleProcess(ctx, o.pid)
 
 	lctx, cancel := context.WithTimeout(ctx, o.duration)
 	defer cancel()
@@ -254,6 +234,12 @@ func loadtest(ctx context.Context, o loadOptions) error {
 			defer wg.Done()
 			user := fmt.Sprintf("u%s-%d", l.run, u)
 			since := time.Now().UTC()
+			if o.ramp > 0 {
+				select {
+				case <-lctx.Done():
+				case <-time.After(rand.N(o.ramp)):
+				}
+			}
 			for lctx.Err() == nil {
 				path, body := l.newRule(user, l.symbol(rand.IntN(o.symbols)), rand.IntN(3))
 				out, status := l.call(ctx, &l.create, "POST", path, body)
@@ -276,8 +262,7 @@ func loadtest(ctx context.Context, o loadOptions) error {
 	}
 	wg.Wait()
 	elapsed := time.Since(start)
-	stopSampling()
-	sampled.Wait()
+	usage := stopSampling()
 
 	fmt.Printf("\nload for %s: %d ticks accepted (%.0f ticks/s)\n", elapsed.Round(time.Millisecond),
 		sent.Load(), float64(sent.Load())/elapsed.Seconds())
@@ -286,8 +271,8 @@ func loadtest(ctx context.Context, o loadOptions) error {
 	l.list.report("list rules", elapsed)
 	l.alerts.report("poll alerts", elapsed)
 	l.del.report("delete", elapsed)
-	if o.pid > 0 {
-		fmt.Printf("\nprocess: peak CPU %.0f%%, memory %.0f MB at start, %.0f MB peak\n", peakCPU, firstRSS/1024, peakRSS/1024)
+	if usage != "" {
+		fmt.Printf("\nprocess%s\n", usage)
 	}
 	if m, status := l.call(ctx, &stats{}, "GET", "/metrics", nil); status == 200 {
 		fmt.Printf("metrics: %s\n", m)
@@ -353,4 +338,36 @@ func parallelDo(workers, n int, fn func(int)) {
 		}()
 	}
 	wg.Wait()
+}
+
+// sampleProcess watches a process until the returned function is called,
+// which describes its peak CPU and memory. pid 0 watches nothing.
+func sampleProcess(ctx context.Context, pid int) func() string {
+	if pid <= 0 {
+		return func() string { return "" }
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	var peakCPU, peakRSS, firstRSS float64
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			var cpu, rss float64
+			out, err := exec.CommandContext(ctx, "ps", "-o", "%cpu=,rss=", "-p", fmt.Sprint(pid)).Output()
+			if err == nil {
+				if _, err := fmt.Sscan(string(out), &cpu, &rss); err == nil {
+					if firstRSS == 0 {
+						firstRSS = rss
+					}
+					peakCPU, peakRSS = max(peakCPU, cpu), max(peakRSS, rss)
+				}
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+	}()
+	return func() string {
+		cancel()
+		<-done
+		return fmt.Sprintf(": peak CPU %.0f%%, memory %.0f MB at start, %.0f MB peak", peakCPU, firstRSS/1024, peakRSS/1024)
+	}
 }
