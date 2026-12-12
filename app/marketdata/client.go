@@ -15,11 +15,12 @@ import (
 )
 
 const (
-	maxBody    = 8 << 20   // a 5,000-candle daily series is under 1 MB
-	maxCache   = 20000     // entries
-	maxBytes   = 256 << 20 // cached bytes
-	errorTTL   = time.Minute
-	fetchLimit = 90 * time.Second
+	maxBody    = 8 << 20          // a 5,000-candle daily series is under 1 MB
+	maxCache   = 100000           // entries: thousands of symbols, a few series each
+	maxBytes   = 256 << 20        // cached bytes
+	errorTTL   = time.Minute      // an account or plan problem may be fixed soon
+	noDataTTL  = 15 * time.Minute // "no such symbol or data" rarely changes
+	fetchLimit = 5 * time.Minute  // includes waiting for credits
 )
 
 // APIError is an error answer from Twelve Data for this request, such as an
@@ -70,12 +71,27 @@ func NewClient(base, key string, lim *Limiter) *Client {
 	}
 }
 
+type backgroundKey struct{}
+
+// Background marks requests nobody is waiting for. They leave part of each
+// minute's credits to requests from users and the stream.
+func Background(ctx context.Context) context.Context {
+	return context.WithValue(ctx, backgroundKey{}, true)
+}
+
+// policy decides what of an answer to cache and for how long.
+type policy func(body []byte) (keep []byte, ttl time.Duration)
+
+func keepFor(ttl time.Duration) policy {
+	return func(body []byte) ([]byte, time.Duration) { return body, ttl }
+}
+
 // Limiter returns the client's credit limiter.
 func (c *Client) Limiter() *Limiter { return c.lim }
 
-// get returns the body of GET path?q. Answers are cached for ttl, and
+// get returns the body of GET path?q. Answers are cached as cache says, and
 // identical requests in flight are merged into one call.
-func (c *Client) get(ctx context.Context, path string, q url.Values, ttl time.Duration) ([]byte, error) {
+func (c *Client) get(ctx context.Context, path string, q url.Values, cache policy) ([]byte, error) {
 	k := path + "?" + q.Encode()
 	c.mu.Lock()
 	if e, ok := c.cache[k]; ok && time.Now().Before(e.expires) {
@@ -91,12 +107,17 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, ttl time.Du
 	c.mu.Unlock()
 
 	if !inFlight {
+		background := ctx.Value(backgroundKey{}) != nil
 		// The call outlives the first caller, so a caller that gives up does
 		// not fail the others waiting for the same answer.
 		go func() {
 			fctx, cancel := context.WithTimeout(context.Background(), fetchLimit)
 			defer cancel()
-			cl.body, cl.err = c.fetch(fctx, k)
+			cl.body, cl.err = c.fetch(fctx, k, background)
+			var ttl time.Duration
+			if cl.err == nil {
+				cl.body, ttl = cache(cl.body)
+			}
 			c.mu.Lock()
 			delete(c.calls, k)
 			var apiErr *APIError
@@ -104,7 +125,11 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, ttl time.Du
 			case cl.err == nil:
 				c.store(k, entry{body: cl.body, expires: time.Now().Add(ttl)})
 			case errors.As(cl.err, &apiErr):
-				c.store(k, entry{err: cl.err, expires: time.Now().Add(errorTTL)})
+				keep := errorTTL
+				if apiErr.Code == http.StatusBadRequest || apiErr.Code == http.StatusNotFound {
+					keep = noDataTTL
+				}
+				c.store(k, entry{err: cl.err, expires: time.Now().Add(keep)})
 			}
 			c.mu.Unlock()
 			close(cl.done)
@@ -148,10 +173,10 @@ func (c *Client) store(k string, e entry) {
 
 // fetch performs the request, spending one credit per attempt. A 429 waits
 // for the next minute; network and server errors are retried briefly.
-func (c *Client) fetch(ctx context.Context, pathQuery string) ([]byte, error) {
+func (c *Client) fetch(ctx context.Context, pathQuery string, background bool) ([]byte, error) {
 	var last error
 	for attempt := 0; attempt < 4; attempt++ {
-		if err := c.lim.Reserve(ctx); err != nil {
+		if err := c.lim.reserve(ctx, background); err != nil {
 			return nil, err
 		}
 		body, status, err := c.do(ctx, pathQuery)

@@ -24,7 +24,7 @@ type Bar struct {
 func (c *Client) Intraday(ctx context.Context, symbol, interval string, n int) ([]Bar, error) {
 	q := url.Values{"symbol": {symbol}, "interval": {interval},
 		"outputsize": {strconv.Itoa(n)}, "timezone": {"UTC"}}
-	body, err := c.get(ctx, "/time_series", q, intradayTTL)
+	body, err := c.get(ctx, "/time_series", q, keepFor(intradayTTL))
 	if err != nil {
 		return nil, err
 	}

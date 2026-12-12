@@ -25,9 +25,13 @@ func NewLimiter(limit int) *Limiter {
 }
 
 // Reserve takes one credit, waiting for the next minute if needed.
-func (l *Limiter) Reserve(ctx context.Context) error {
+func (l *Limiter) Reserve(ctx context.Context) error { return l.reserve(ctx, false) }
+
+// reserve is Reserve for any caller. A background caller may use only three
+// quarters of a minute's credits, so a user never waits behind a bulk refresh.
+func (l *Limiter) reserve(ctx context.Context, background bool) error {
 	for {
-		wait := l.try()
+		wait := l.try(background)
 		if wait == 0 {
 			return nil
 		}
@@ -41,7 +45,7 @@ func (l *Limiter) Reserve(ctx context.Context) error {
 	}
 }
 
-func (l *Limiter) try() time.Duration {
+func (l *Limiter) try(background bool) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
@@ -49,7 +53,11 @@ func (l *Limiter) try() time.Duration {
 	if m != l.minute {
 		l.minute, l.used = m, 0
 	}
-	if l.used < l.limit {
+	limit := l.limit
+	if background {
+		limit -= l.limit / 4
+	}
+	if l.used < limit {
 		l.used++
 		return 0
 	}

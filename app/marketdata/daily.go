@@ -15,8 +15,10 @@ import (
 )
 
 const (
-	dailyTTL       = 10 * time.Minute
-	fundamentalTTL = 6 * time.Hour // the contract allows fundamentals up to a day old
+	fundamentalTTL = 12 * time.Hour   // the contract allows fundamentals up to a day old
+	maxDailyTTL    = 6 * time.Hour    // picks up corrections to a closed candle
+	settleTime     = time.Hour        // after a close the new candle may be late
+	settleTTL      = 10 * time.Minute // how often to ask again meanwhile
 )
 
 // reserved are query parameters a rule may not set: we set them, or they
@@ -44,7 +46,7 @@ type seriesResponse struct {
 // first. The candle of the current, unfinished day is dropped.
 func (c *Client) DailyCloses(ctx context.Context, symbol string, n int) ([]Candle, error) {
 	q := url.Values{"symbol": {symbol}, "interval": {"1day"}, "outputsize": {strconv.Itoa(n + 1)}}
-	body, err := c.get(ctx, "/time_series", q, dailyTTL)
+	body, err := c.get(ctx, "/time_series", q, dailyPolicy)
 	if err != nil {
 		return nil, err
 	}
@@ -74,6 +76,36 @@ func (c *Client) DailyCloses(ctx context.Context, symbol string, n int) ([]Candl
 		out = out[len(out)-n:]
 	}
 	return out, nil
+}
+
+// dailyPolicy keeps a daily series until the next candle can close, so a
+// symbol costs a few credits a day however many rules and users read it.
+func dailyPolicy(body []byte) ([]byte, time.Duration) {
+	var resp seriesResponse
+	_ = json.Unmarshal(body, &resp) // the reader of the body reports a bad answer
+	return body, untilStale(resp.Meta.ExchangeTimezone, time.Now())
+}
+
+// untilStale is how long daily data fetched at now stays current. Candles
+// close where openDay says: 16:20 in New York, midnight elsewhere.
+func untilStale(tz string, now time.Time) time.Duration {
+	loc, err := time.LoadLocation(tz)
+	if tz == "" || err != nil {
+		loc = time.UTC
+	}
+	local := now.In(loc)
+	hour, minute := 0, 0
+	if tz == "America/New_York" {
+		hour, minute = 16, 20
+	}
+	last := time.Date(local.Year(), local.Month(), local.Day(), hour, minute, 0, 0, loc)
+	if last.After(local) {
+		last = last.AddDate(0, 0, -1)
+	}
+	if local.Sub(last) < settleTime {
+		return settleTTL
+	}
+	return min(last.AddDate(0, 0, 1).Sub(local), maxDailyTTL)
 }
 
 // openDay is the date whose daily candle is still forming at now, in the
@@ -119,7 +151,7 @@ func (c *Client) DailyIndicator(ctx context.Context, ind *rule.Indicator, symbol
 	q.Set("symbol", symbol)
 	q.Set("interval", "1day")
 	q.Set("outputsize", strconv.Itoa(n+1))
-	body, err := c.get(ctx, "/"+ind.Name, q, dailyTTL)
+	body, err := c.get(ctx, "/"+ind.Name, q, dailyPolicy)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +217,7 @@ func (c *Client) Field(ctx context.Context, symbol, field string) (rule.Value, e
 	if blocked[parts[0]] {
 		return rule.Value{S: rule.Absent}, nil
 	}
-	body, err := c.get(ctx, "/"+parts[0], url.Values{"symbol": {symbol}}, fundamentalTTL)
+	body, err := c.get(ctx, "/"+parts[0], url.Values{"symbol": {symbol}}, keepFor(fundamentalTTL))
 	var apiErr *APIError
 	switch {
 	case errors.As(err, &apiErr) && apiErr.Code != 429:
