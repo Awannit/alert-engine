@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	maxBody    = 32 << 20
-	maxCache   = 20000
+	maxBody    = 8 << 20   // a 5,000-candle daily series is under 1 MB
+	maxCache   = 20000     // entries
+	maxBytes   = 256 << 20 // cached bytes
 	errorTTL   = time.Minute
 	fetchLimit = 90 * time.Second
 )
@@ -40,6 +41,7 @@ type Client struct {
 
 	mu    sync.Mutex
 	cache map[string]entry
+	bytes int // total size of cached bodies
 	calls map[string]*call
 
 	Requests    atomic.Int64 // calls sent to the API (credits spent)
@@ -116,24 +118,32 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, ttl time.Du
 	}
 }
 
-// store adds a cache entry; call with c.mu held. The cache is bounded:
-// when full, expired entries go first, then arbitrary ones.
+// store adds a cache entry; call with c.mu held. The cache is bounded by
+// entries and by bytes: when full, expired entries go first, then arbitrary
+// ones until it is 10% under both limits.
 func (c *Client) store(k string, e entry) {
-	if len(c.cache) >= maxCache {
+	if old, ok := c.cache[k]; ok {
+		c.bytes -= len(old.body)
+		delete(c.cache, k)
+	}
+	if len(c.cache) >= maxCache || c.bytes+len(e.body) > maxBytes {
 		now := time.Now()
 		for key, old := range c.cache {
 			if now.After(old.expires) {
+				c.bytes -= len(old.body)
 				delete(c.cache, key)
 			}
 		}
-		for key := range c.cache {
-			if len(c.cache) < maxCache*9/10 {
+		for key, old := range c.cache {
+			if len(c.cache) < maxCache*9/10 && c.bytes+len(e.body) < maxBytes*9/10 {
 				break
 			}
+			c.bytes -= len(old.body)
 			delete(c.cache, key)
 		}
 	}
 	c.cache[k] = e
+	c.bytes += len(e.body)
 }
 
 // fetch performs the request, spending one credit per attempt. A 429 waits

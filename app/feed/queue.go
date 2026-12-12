@@ -1,0 +1,131 @@
+// Package feed brings live prices from the Twelve Data WebSocket to the
+// engine: a supervisor that keeps one connection alive, a subscription
+// manager, and per-symbol queues drained by a pool of workers.
+package feed
+
+import (
+	"sync"
+	"sync/atomic"
+
+	"github.com/Awannit/alert-engine/app/engine"
+)
+
+const queueLimit = 256 // ticks waiting per symbol
+
+// queue holds the ticks of one symbol that wait for a worker. A symbol is
+// handed to at most one worker at a time, so its ticks stay in order, while
+// different symbols are processed in parallel.
+type queue struct {
+	sym       string
+	mu        sync.Mutex
+	ticks     []engine.Tick
+	scheduled bool
+	gap       bool // ticks may have been missed: mark the next one
+}
+
+// dispatcher routes ticks to per-symbol queues without ever blocking the
+// WebSocket reader.
+type dispatcher struct {
+	mu     sync.Mutex
+	queues map[string]*queue
+	ready  chan *queue
+	eng    *engine.Engine
+
+	Dropped atomic.Int64 // ticks dropped because a symbol's queue was full
+}
+
+func newDispatcher(eng *engine.Engine, workers int) *dispatcher {
+	d := &dispatcher{queues: map[string]*queue{}, ready: make(chan *queue, 1<<16), eng: eng}
+	for range workers {
+		go d.work()
+	}
+	return d
+}
+
+func (d *dispatcher) queue(sym string) *queue {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	q, ok := d.queues[sym]
+	if !ok {
+		q = &queue{sym: sym}
+		d.queues[sym] = q
+	}
+	return q
+}
+
+// push adds a tick. A full queue drops the tick and marks a gap, so the
+// next tick does not complete a crossing across the missing ones.
+func (d *dispatcher) push(t engine.Tick) {
+	q := d.queue(t.Symbol)
+	q.mu.Lock()
+	if len(q.ticks) >= queueLimit {
+		q.gap = true
+		q.mu.Unlock()
+		d.Dropped.Add(1)
+		return
+	}
+	if q.gap {
+		t.Gap, q.gap = true, false
+	}
+	q.ticks = append(q.ticks, t)
+	schedule := !q.scheduled
+	q.scheduled = true
+	q.mu.Unlock()
+	if schedule {
+		d.ready <- q // never blocks: each queue is in ready at most once
+	}
+}
+
+// markGap flags the next tick of each symbol (or of all symbols when none
+// are given) as following a gap.
+func (d *dispatcher) markGap(syms ...string) {
+	if len(syms) == 0 {
+		d.mu.Lock()
+		for s := range d.queues {
+			syms = append(syms, s)
+		}
+		d.mu.Unlock()
+	}
+	for _, s := range syms {
+		q := d.queue(s)
+		q.mu.Lock()
+		q.gap = true
+		q.mu.Unlock()
+	}
+}
+
+// depth returns the number of ticks waiting in all queues.
+func (d *dispatcher) depth() int {
+	d.mu.Lock()
+	qs := make([]*queue, 0, len(d.queues))
+	for _, q := range d.queues {
+		qs = append(qs, q)
+	}
+	d.mu.Unlock()
+	n := 0
+	for _, q := range qs {
+		q.mu.Lock()
+		n += len(q.ticks)
+		q.mu.Unlock()
+	}
+	return n
+}
+
+func (d *dispatcher) work() {
+	for q := range d.ready {
+		q.mu.Lock()
+		batch := q.ticks
+		q.ticks = nil
+		q.mu.Unlock()
+
+		d.eng.ProcessLive(q.sym, batch)
+
+		q.mu.Lock()
+		again := len(q.ticks) > 0
+		q.scheduled = again
+		q.mu.Unlock()
+		if again {
+			d.ready <- q
+		}
+	}
+}

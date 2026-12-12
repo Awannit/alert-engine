@@ -19,6 +19,14 @@ const (
 	fundamentalTTL = 6 * time.Hour // the contract allows fundamentals up to a day old
 )
 
+// reserved are query parameters a rule may not set: we set them, or they
+// would change the answer's format or the account it is billed to.
+var reserved = map[string]bool{"apikey": true, "symbol": true, "interval": true,
+	"outputsize": true, "format": true, "timezone": true, "order": true, "dp": true}
+
+// blocked are endpoints that describe our account, not markets.
+var blocked = map[string]bool{"api_usage": true}
+
 // Candle is one closed daily candle.
 type Candle struct {
 	Date  string // YYYY-MM-DD in the exchange's time zone
@@ -99,11 +107,15 @@ func reverse[T any](s []T) {
 // DailyIndicator returns the indicator's daily values for symbol by date.
 // The output is ind.Output, or the first output the API lists.
 func (c *Client) DailyIndicator(ctx context.Context, ind *rule.Indicator, symbol string, n int) (map[string]float64, error) {
+	if blocked[ind.Name] {
+		return nil, &APIError{Code: 400, Message: ind.Name + " is not an indicator"}
+	}
 	q := url.Values{}
 	for k, v := range ind.Params {
-		q.Set(k, v)
+		if !reserved[k] {
+			q.Set(k, v)
+		}
 	}
-	q.Del("apikey")
 	q.Set("symbol", symbol)
 	q.Set("interval", "1day")
 	q.Set("outputsize", strconv.Itoa(n+1))
@@ -170,6 +182,9 @@ func orderedObject(raw json.RawMessage) ([]string, []string, error) {
 // have, or an endpoint that has no data for it, is Absent.
 func (c *Client) Field(ctx context.Context, symbol, field string) (rule.Value, error) {
 	parts := strings.Split(field, ".")
+	if blocked[parts[0]] {
+		return rule.Value{S: rule.Absent}, nil
+	}
 	body, err := c.get(ctx, "/"+parts[0], url.Values{"symbol": {symbol}}, fundamentalTTL)
 	var apiErr *APIError
 	switch {
