@@ -85,7 +85,7 @@ func newAPI(t *testing.T) *api {
 		rule.NewController(rules, log),
 		alert.NewController(alert.NewRepository(db), log),
 		engine.NewController(eng, log),
-		backtest.NewController(backtest.NewService(market{}, 1), rules, log))
+		backtest.NewController(backtest.NewService(market{}), rules, log))
 	a := &api{t: t, router: router}
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/openapi.json", nil))

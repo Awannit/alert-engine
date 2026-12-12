@@ -57,7 +57,7 @@ func serve(ctx context.Context) error {
 	}
 	eng := engine.New(db, index, log)
 	md := marketdata.NewClient(cfg.RESTBaseURL, cfg.APIKey, marketdata.NewLimiter(cfg.CreditsPerMin))
-	bt := backtest.NewService(md, 8)
+	bt := backtest.NewService(md)
 
 	// Daily and news rules need the REST API, so they wait for a key.
 	worker := daily.NewWorker(db, index, bt, md, log)

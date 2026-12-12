@@ -27,15 +27,22 @@ type Alert struct {
 	Values      json.RawMessage `json:"values"`
 }
 
-// Service runs backtests. At most maxRunning compute at once; the rest wait.
+// The API is public and a rule may name a thousand symbols, so the daily data
+// backtests hold at once is bounded.
+const (
+	perRequest = 8  // symbols one backtest works on at a time
+	maxLoaded  = 64 // symbols all backtests together hold in memory
+)
+
+// Service runs backtests.
 type Service struct {
 	md  MarketData
 	sem chan struct{}
 }
 
 // NewService returns a backtest service.
-func NewService(md MarketData, maxRunning int) *Service {
-	return &Service{md: md, sem: make(chan struct{}, maxRunning)}
+func NewService(md MarketData) *Service {
+	return &Service{md: md, sem: make(chan struct{}, maxLoaded)}
 }
 
 // needs lists the daily data a condition reads besides the closes. It refuses
@@ -74,10 +81,15 @@ func (s *Service) Run(ctx context.Context, r *rule.Rule, days int) ([]Alert, err
 	results := make([][]Alert, len(r.Symbols))
 	errs := make([]error, len(r.Symbols))
 	var wg sync.WaitGroup
+	// A buffered channel is a counting semaphore: sending takes a place and
+	// blocks while all are taken.
+	mine := make(chan struct{}, perRequest)
 	for i, sym := range r.Symbols {
+		mine <- struct{}{}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer func() { <-mine }()
 			results[i], errs[i] = s.symbol(ctx, r.Cond, sym, days, inds, fields)
 		}()
 	}
@@ -155,18 +167,20 @@ func (s *Service) load(ctx context.Context, sym string, need int,
 
 func (s *Service) symbol(ctx context.Context, cond *rule.Condition, sym string, days int,
 	inds []*rule.Indicator, fields []string) ([]Alert, error) {
-	// days in the window, plus the day before it (starting state), plus
-	// the day before that (the starting day's crossings need a previous).
-	src, err := s.load(ctx, sym, days+2, inds, fields)
-	if err != nil {
-		return nil, err
-	}
-	// Only the replay is limited: waiting for data must not hold a place.
+	// Held from the download to the end of the replay: that is how long the
+	// symbol's data stays in memory. A request takes at most perRequest, so
+	// one that waits for credits leaves places for others.
 	select {
 	case s.sem <- struct{}{}:
 		defer func() { <-s.sem }()
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+	// days in the window, plus the day before it (starting state), plus
+	// the day before that (the starting day's crossings need a previous).
+	src, err := s.load(ctx, sym, days+2, inds, fields)
+	if err != nil {
+		return nil, err
 	}
 
 	start := max(0, len(src.candles)-days)

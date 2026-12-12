@@ -79,7 +79,7 @@ func TestPublicDailyCases(t *testing.T) {
 		}
 	}
 	load(t, "public_cases.json", &cases)
-	svc := NewService(&data, 8)
+	svc := NewService(&data)
 	for _, c := range append(cases.Daily, cases.Fundamentals...) {
 		t.Run(c.ID, func(t *testing.T) {
 			r, err := rule.Parse(c.Rule)
@@ -114,7 +114,7 @@ func TestStreamIndicatorIsRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = NewService(&fakeData{}, 1).Run(context.Background(), r, 30)
+	_, err = NewService(&fakeData{}).Run(context.Background(), r, 30)
 	if _, ok := err.(*rule.ValidationError); !ok {
 		t.Fatalf("want a validation error, got %v", err)
 	}
